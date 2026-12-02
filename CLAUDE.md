@@ -24,8 +24,10 @@ Plain-Ruby core; Rails integration is optional and lives behind a Railtie.
   (query/execute/validation API) before reporting success.
 - After a timeout or network error on a state-changing call, do NOT retry
   blindly. Query the payment status first; only then decide.
-- Merchant invoice/reference numbers are idempotency keys; never reuse one
-  across logically different payments.
+- Merchant references (bKash `merchantInvoiceNumber`) are unique per
+  payment and never reused, not even for a retry. They are not idempotency
+  keys. Double-charge protection is "at most one active payment per
+  payable" (docs/adr/0002).
 - Money: BigDecimal (or integer paisa) internally; format to the gateway's
   required string at the adapter boundary. Never Float.
 - Currency is explicit (BDT), never assumed silently.
@@ -44,12 +46,20 @@ Plain-Ruby core; Rails integration is optional and lives behind a Railtie.
   compatible store (Rails.cache, Redis) via an adapter.
 
 ## Code conventions
-- Ruby >= 3.2. Zeitwerk for loading. `frozen_string_literal: true`.
-- Dependencies: Faraday (adapter injectable) and nothing else at runtime
-  unless an ADR justifies it.
-- Errors: `BdPayments::Error` root; subclasses for configuration,
-  authentication, timeout/network, gateway-declined, invalid-signature.
-  Every gateway error carries gateway code, message, and a `retryable?` flag.
+- Ruby >= 3.3. Supported Ruby and Rails versions follow upstream EOL
+  plus a 6-month grace period (docs/adr/0013). Zeitwerk for loading.
+  `frozen_string_literal: true`.
+- Dependencies: Faraday (adapter injectable) and Zeitwerk (docs/adr/0013)
+  only. Nothing else at runtime unless an ADR justifies it.
+- Errors (docs/adr/0006): `execute` and `verify` raise only when nothing
+  was provably sent. Every outcome after sending (declined, ambiguous,
+  mismatch) is a returned result, never an exception. There are no bang
+  variants. Everything else raises. Root is `BdPayments::Error`, with
+  `ConfigurationError`, `AuthenticationError` (`TokenRateLimitedError`),
+  `NetworkError` (`TimeoutError`) and `GatewayError`. Bad arguments raise
+  Ruby's `ArgumentError`. Every error carries operation, category, gateway
+  code and message, and `retryable?`. Per-code classification is one data
+  table, never scattered conditionals.
 - Optional instrumentation hook (e.g. ActiveSupport::Notifications when
   available) emitting redacted request/response events.
 - Public API documented with YARD; ship RBS signatures for public classes.
