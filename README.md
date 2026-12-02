@@ -34,7 +34,7 @@ class BkashCheckoutsController < ApplicationController
 
     begin
       created = BKASH.create(reference:, amount: order.total, currency: "BDT",
-                             callback_url: bkash_callback_url, payer_reference: order.id.to_s)
+                             callback_url: bkash_callback_url(reference:), payer_reference: order.id.to_s)
     rescue BdPayments::Error, ArgumentError => e
       row.update!(status: "create_failed")   # never leave a row "creating"
       raise if e.is_a?(ArgumentError)        # a programmer error: let it surface
@@ -53,14 +53,23 @@ end
 
 ### Callback: a hint, never a confirmation
 
-```ruby
-class BkashCallbacksController < ApplicationController
-  def show
-    callback = BKASH.parse_callback(params)   # reads only the payment ID and status
-    return head(:bad_request) if callback.payment_id.nil?
+The callback URL carries the merchant reference in its path (ADR-0010). bKash appends its own query parameters, and whether it copes with an existing query string is unverified (U20).
 
-    row = BkashPayment.find_by(payment_id: callback.payment_id)
+```ruby
+# config/routes.rb: bKash may redirect with GET or POST (U11)
+match "/bd_payments/bkash/callback/:reference", to: "bkash_callbacks#show",
+      via: %i[get post], as: :bkash_callback
+
+class BkashCallbacksController < ApplicationController
+  skip_forgery_protection only: :show   # nothing here trusts the parameters
+
+  def show
+    row = BkashPayment.find_by(reference: params[:reference])   # global unique index on reference
     return head(:not_found) unless row
+
+    callback = BKASH.parse_callback(params)   # reads only the payment ID and status
+    # A missing or swapped payment ID can't touch this record or any other one.
+    return head(:bad_request) if callback.payment_id.nil? || callback.payment_id != row.payment_id
 
     if callback.reported_status == :success
       row.queue_execute!   # the atomic "one active payment per payable" step; raises if another payment is active
@@ -197,6 +206,21 @@ class BkashPayment < ApplicationRecord
   def client = shop.bkash_client   # always the payment's own tenant, never ActsAsTenant.current_tenant
 end
 
+# Callback: find the record without a tenant (the reference index is global), then work inside its tenant.
+class BkashCallbacksController < ApplicationController
+  skip_forgery_protection only: :show
+
+  def show
+    row = ActsAsTenant.without_tenant { BkashPayment.find_by(reference: params[:reference]) }
+    return head(:not_found) unless row
+
+    ActsAsTenant.with_tenant(row.shop) do
+      callback = row.client.parse_callback(params)
+      # ...the rest is the same as the single-merchant callback above.
+    end
+  end
+end
+
 # Jobs (this works with ActsAsTenant.configure { |c| c.require_tenant = true }):
 class VerifyBkashPaymentJob < ApplicationJob
   def perform(row_id)
@@ -210,7 +234,7 @@ class VerifyBkashPaymentJob < ApplicationJob
 end
 ```
 
-- **Use a different callback URL for each tenant** (by subdomain or path), so the callback finds the payment inside its own tenant.
+- **The callback URL can use a shared host or one host per tenant.** Either way, the record is found through the global unique index on `reference`.
 - **Building a client per request is cheap.** Tokens live in a process-wide registry keyed by credential set, so it never causes extra token requests.
 - **If a job uses another tenant's client by mistake,** `execute` and `verify` raise before sending, because the payment's credential fingerprint doesn't match.
 
