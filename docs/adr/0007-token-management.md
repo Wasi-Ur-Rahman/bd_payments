@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Tokens: proactive refresh, a confirmed lock, a shared budget, fail closed
 
+Amended 2026-12-02 (PR #5 review): the entry's cache key is used as the AES-GCM associated data.
+
 bKash limits Grant and Refresh to two calls an hour. Going over blocks refresh calls, or the whole app, for an hour. The docs disagree about which, and about whether the limit is shared between the two calls (C4, U5). Several Puma workers, Sidekiq processes or hosts fetching tokens independently could exhaust the limit within minutes and stop all payments for that merchant.
 
 So, for each **credential set**:
@@ -66,6 +68,8 @@ So, for each **credential set**:
 
 - Cached token entries are encrypted with AES-256-GCM. The key is derived from the credential set's `app_secret` using HKDF. Both come from Ruby's OpenSSL, so there's no new dependency.
 - Anyone who can read the store but doesn't have the `app_secret` can't use the tokens. An `id_token` plus the non-secret app key would otherwise give an hour of API access.
+- **The entry's cache key is the GCM associated data.** A ciphertext copied to a different key fails authentication: another environment's entry, or another credential set's slot. It's then treated as missing.
+- **Each encryption uses a fresh random 96-bit nonce.** The nonce is stored alongside the ciphertext.
 - A tampered or unreadable entry is treated as missing.
 - Lock and budget entries aren't secret and are stored in plain text.
 
