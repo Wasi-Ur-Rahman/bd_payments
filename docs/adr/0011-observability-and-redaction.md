@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Observability: an allow-list for every payload, a fixed event catalogue, one canary spec
 
+Amended 2026-12-02 (PR #5 review): added the `fulfilment_failed` event (ADR-0010).
+
 Hosts need to see what the gem does, and to alert *before* payments fail. CLAUDE.md also forbids logging credentials, tokens or full wallet details. A deny-list fails open: the day bKash adds or renames a secret field, it leaks. So the gem uses an allow-list for every event payload and for `result.raw`, and one canary spec proves that nothing secret escapes by any route.
 
 ## Mechanism
@@ -35,11 +37,13 @@ Every event carries `gateway`, `api_version`, `environment`, `credential_fingerp
 | Rails layer: `record_transition.bd_payments` | From and to states, plus reason |
 | Rails layer: `late_completion.bd_payments` | Everything a manual refund needs (ADR-0014):<br>• the late payment's `payment_id`, `trx_id`, `amount`, `currency` and `reference`;<br>• `other_payment_id` and `other_payment_status` for the payable's other active payment, both `nil` if there isn't one |
 | Rails layer: `sweep.bd_payments` | Counts for each sweep rule |
+| Rails layer: `fulfilment_failed.bd_payments` | `fulfilment_attempts` and the exception's class name (never its message) (ADR-0010) |
 
 The README recommends alerting on:
 - `match_check_failed`;
 - `api_version_mismatch`;
 - `late_completion`;
+- `fulfilment_failed`, once the attempts reach the threshold;
 - `token_budget_exhausted`;
 - `token_store_unavailable`;
 - payments that stay `ambiguous` longer than N minutes.

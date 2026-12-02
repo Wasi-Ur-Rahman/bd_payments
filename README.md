@@ -147,12 +147,8 @@ class BkashPayment < ApplicationRecord
   def apply_result!(result)
     case result
     in { status: :succeeded }
-      # Both writes go in one transaction. If mark_paid! fails, the transition rolls back too,
-      # and the retried job verifies again. Keep mark_paid! idempotent and limited to database
-      # writes; send emails or call other services after the commit.
-      BkashPayment.transaction do
-        order.mark_paid! if transition!("succeeded", trx_id: result.trx_id)
-      end
+      # Record the outcome first, on its own. A failing fulfilment can't undo it.
+      fulfil! if transition!("succeeded", trx_id: result.trx_id)
     in { status: :failed, final_check_at: Time => at }
       if transition!("failed", reason: result.reason.to_s, final_check_at: at)
         FinalCheckBkashPaymentJob.set(wait_until: at).perform_later(id)
@@ -168,6 +164,20 @@ class BkashPayment < ApplicationRecord
       # version is one we don't know. Treat both as unknown.
       VerifyBkashPaymentJob.set(wait: 5.minutes).perform_later(id) if transition!("ambiguous")
     end
+  end
+
+  # Runs after success has been committed, in its own transaction. If it fails, the payment
+  # stays succeeded with fulfilled_at empty, and your sweeper retries it. Keep mark_paid!
+  # idempotent and limited to database writes; send emails after the commit.
+  def fulfil!
+    BkashPayment.transaction do
+      claimed = BkashPayment.where(id:, status: "succeeded", fulfilled_at: nil)
+                            .update_all(fulfilled_at: Time.current) == 1
+      order.mark_paid! if claimed
+    end
+  rescue => e
+    BkashPayment.update_counters(id, fulfilment_attempts: 1)   # alert when this keeps rising
+    Rails.error.report(e, handled: true, context: { bkash_payment_id: id })
   end
 
   private
@@ -242,6 +252,7 @@ end
 
 - **Never mark a payment paid because of callback parameters.** Only a `succeeded` result counts.
 - **Execute at most one payment per payable.** A second approved payment simply expires unexecuted.
+- **Record success before you fulfil.** Run a sweeper that calls `fulfil!` on `succeeded` rows whose `fulfilled_at` is still empty, and alert when `fulfilment_attempts` keeps rising.
 - **Commit the `execute` block outside any database transaction.** The Rails helper checks this; in plain Ruby it's up to you.
 - **Keep old credentials until the payments created with them have settled.** Rotating `app_key` or `username` changes the credential fingerprint, and payments created before the rotation can't be checked with the new client. Rotating `password` or `app_secret` doesn't change it.
 - **Use a token store that doesn't evict entries early.** A Redis configured with `allkeys-lru` can drop token-budget or lock entries under memory pressure. That could break bKash's limit of two token calls an hour and lock the merchant out for an hour.
