@@ -5,6 +5,7 @@ date: 2026-12-01
 
 # Ambiguous Execute outcomes: report unknown, never retry or recreate
 
+Amended 2026-12-02 (PR #5 review): the Rails flow lists `PaymentExpiredError` among the pre-send failures.
 Amended 2026-12-02 (PR #5 review): the final check now covers every executed payment reported `failed`, including Execute declines, not only settled ambiguous ones.
 
 bKash's advice: if Execute doesn't answer within 30 s, call Query, and if Query says `Initiated`, create a new payment ([Execute Payment › "Pending payments"](https://developer.bka.sh/docs/execute-payment-4); [Tokenized Without Agreement › Payment Flow](https://developer.bka.sh/docs/tokenized-without-agreement)). The docs don't say whether a timed-out Execute can still complete after that Query (U14). If it can, following the advice charges the customer twice.
@@ -62,7 +63,8 @@ Execute runs in a background job, not in the web request, so Rack::Timeout, Hero
    - Inside the block, the job makes the conditional update execute-queued → executing, setting `execute_attempted_at`, and commits.
    - If the update loses, the block raises and nothing is sent. Once the block returns, the gem sends Execute.
    - The **job**, not the callback action, writes `execute_attempted_at`. A timestamp written by the callback action would be far too early whenever the queue is slow.
-3. **A failure before the block raises.** That covers bad arguments, configuration errors and token errors. The payment stays execute-queued because nothing was sent, so the job can safely run again. A token error carries `retry_after`.
+3. **A failure before the block raises.** That covers bad arguments, configuration errors, token errors and `PaymentExpiredError` (ADR-0006). The payment stays execute-queued because nothing was sent, so the job can safely run again.
+   - For `PaymentExpiredError`, the job instead makes the conditional update `execute_queued → expired` (ADR-0010). A token error carries `retry_after`.
 4. **A job that finds the payment already executing calls `verify` instead of re-sending Execute.** This covers a job-system retry and a crash after the commit.
 5. **Expiry frees the payable.** A payment still execute-queued at its payment expiry is moved to failed/expired by the same kind of conditional update.
 6. **An execute-queued payment counts as active** (ADR-0002).
