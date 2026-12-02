@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Compatibility and release: test only what we support, version by money-safety direction, publish behind a gate
 
+Amended 2026-12-02 (PR #5 review): `LICENSE` has been created, so the licence line no longer waits for confirmation.
+
 bd_payments is a payment library with a single maintainer, so three principles apply:
 - every Ruby and Rails version we claim to support is tested in CI;
 - the version number tells hosts which way a change moves money handling;
@@ -80,7 +82,7 @@ There are exactly two runtime dependencies:
 
 ## Licence and disclaimer
 
-- **Licence: MIT.** The `LICENSE` copyright line waits for the maintainer to confirm the name.
+- **Licence: MIT.** `LICENSE` reads "Copyright (c) 2026 Wasi Ur Rahman".
 - **Disclaimer.** It goes at the top of the README and in the gemspec `description`:
   > **Unofficial.** Not affiliated with, endorsed by or supported by bKash Limited. bKash is a trademark of its owner. Use at your own risk: check behaviour against your merchant agreement and bKash's official documentation, and run the go-live checklist before taking real payments.
 - **No bKash logos.** The gem's name doesn't include the brand.
