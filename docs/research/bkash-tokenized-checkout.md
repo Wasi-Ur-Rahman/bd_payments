@@ -112,7 +112,7 @@ All header names are **UNVERIFIED (version-dependent)** (U3). The two spellings 
 - **Success response** ([Create Payment › Success Response](https://developer.bka.sh/docs/create-payment-3)):
   - Identifiers and status: `paymentId`, `paymentCreateTime`, and `transactionStatus` (`Initiated` on creation).
   - Echoed request values: `amount`, `currency`, `intent`, `merchantInvoiceNumber`, `callbackURL`.
-  - The redirect URL. The table calls it `bKashURL`, but the sample JSON key is `bkashURL` (C2, U10).
+  - The redirect URL. The table calls it `bKashURL`, but the sample JSON key is `bkashURL` (C2, U10). In every v2 Create sample the URL's host is `sandbox.payment.bkash.com`. That's a `bkash.com` host, not the `bka.sh` domain the API uses ([Create Payment › Request Response Sample](https://developer.bka.sh/docs/create-payment-3); [Create Agreement › Request Response Sample](https://developer.bka.sh/docs/create-agreement-1)). No page gives the production host (U35).
   - Callback URLs: `successCallbackURL`, `failureCallbackURL`, `cancelledCallbackURL`.
   - `signature`: described only as a unique value used for validation.
 - **The v2 success sample has no `statusCode`/`statusMessage`** ([Create Payment › Request Response Sample](https://developer.bka.sh/docs/create-payment-3)).
@@ -279,7 +279,7 @@ The Transactions page is generic. It doesn't say which of its statuses Query Pay
 - **Limits** ([Refund Transaction › Key Points](https://developer.bka.sh/docs/refund-transaction); [Refund › "Multiple partial refunds" banner, page header badges](https://developer.bka.sh/docs/refund)):
   - **Count:** up to **10 refunds** per transaction.
   - **Amount:** the total of all refunds can never exceed **`maxRefundableAmount`**. For coupon payments this is lower than the original amount ([Refund Transaction › Coupon Associated Payment Refund](https://developer.bka.sh/docs/refund-transaction)). The FAQ instead caps refunds at the original payment value (C7).
-  - **Time window:** within **60 days** of the transaction date ([FAQ › "What is the refund timeline and policy?"](https://developer.bka.sh/docs/faq) agrees).
+  - **Time window:** within **60 days** of the transaction date ([FAQ › "What is the refund timeline and policy?"](https://developer.bka.sh/docs/faq) agrees). Code `2071`'s message leaves the number of days as a placeholder ([Error Codes › Refund](https://developer.bka.sh/docs/refund-error-codes)). So whether 60 days applies to every merchant is **UNVERIFIED** (U34).
   - **Duplicates:** a duplicate refund isn't allowed **within 10 minutes**. What counts as a duplicate (same amount? same `trxId`?) and which error code it returns are **UNVERIFIED** (U21).
   - **Minimum refund amount:** not documented (U24).
   - **Funding:** refunds are paid from the merchant's current collection balance ([Refund Transaction › intro](https://developer.bka.sh/docs/refund-transaction)).
@@ -549,6 +549,9 @@ Each item says what would settle it. Items marked ★ are the most important for
 | U31 | A complete error list, including codes seen in samples but not listed (`9999`, `3045`) | Ask bKash support. |
 | U32 | Exact timestamp formats (the documented pattern doesn't match the samples) | Observe in sandbox. Parse leniently. |
 | U33 | The v1.2.0-beta *without-agreement* flow (its Tokenized pages cover the with-agreement flow; the "Checkout (URL Based)" section wasn't researched) | Research it only if U1 shows the sandbox is v1.2.0-beta. |
+| U34 | Whether the 60-day refund window is the same for every merchant: `2071`'s message has a placeholder for the number of days ([Error Codes › Refund](https://developer.bka.sh/docs/refund-error-codes)). Also unknown: whether the window starts at payment creation or completion. This matters for late completions found by the final check ([ADR-0001](../adr/0001-ambiguous-execute-outcomes.md)). | Check the merchant agreement or onboarding pack at the first production onboarding. Can't be observed in the sandbox without waiting out the window. |
+| U35 | The production host of the redirect URL (`bkashURL`). The v2 samples show only the sandbox host, `sandbox.payment.bkash.com` (§2.2). The adapter checks redirect hosts against an allow-list ([ADR-0004](../adr/0004-success-detection-classifier.md)). | The first production Create (go-live smoke check). |
+| U36 | Whether a Refresh or a new Grant invalidates the previous `id_token` before its expiry. The docs only say to use the new token from then on ([Token Managment › Token Lifetime and Refresh Rules](https://developer.bka.sh/docs/token-managment-v2)). This decides whether processes may keep using an old token after another process has refreshed ([ADR-0007](../adr/0007-token-management.md)). | Observe in the sandbox: refresh, then call Query with the old `id_token`. That spends one of the hour's two token calls. |
 
 ---
 
