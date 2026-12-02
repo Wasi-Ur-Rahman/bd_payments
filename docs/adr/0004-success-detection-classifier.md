@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Success is an allow-list, decided by one pure classifier per adapter
 
+Amended 2026-12-02 (PR #5 review): a failed redirect check on Create raises a non-retryable `ConfigurationError`, not a retryable error.
+
 No v2 page documents HTTP status codes. v2 success bodies carry no status code, and errors carry `externalCode` (U8). So each adapter has one pure function that sorts a response into one of three outcomes: success, gateway error or ambiguous. The function takes `(operation, http_status, raw_body, exception)`, makes no HTTP calls and keeps no state.
 
 Four principles guide it:
@@ -49,7 +51,9 @@ Create succeeds only if the redirect URL passes every one of these:
 - it uses the default port;
 - its host **exactly equals** one of the allowed hosts for the client's environment.
 
-Otherwise Create returns an error, and the URL is **never** returned to the host app.
+Otherwise Create raises a **non-retryable `ConfigurationError`**, and the URL is **never** returned to the host app.
+- A redirect host that isn't allowed means the client points at the wrong environment, or bKash has changed its domain. Retrying can't fix either.
+- A redirect URL that's missing altogether is different: that's a shape failure, which stays retryable (table below).
 
 | Environment | Allowed hosts | Source |
 |---|---|---|
@@ -74,7 +78,7 @@ Otherwise Create returns an error, and the URL is **never** returned to the host
 |---|---|---|---|
 | Execute | `unknown`/`ambiguous_execute` (ADR-0001) | `unknown`/`api_version_mismatch` | Looked up in the error table |
 | Query (`verify`) | `unknown`/`verification_failed`. A read is safe to recheck. | `unknown`/`api_version_mismatch` | Error table |
-| Create | A retryable error. The host app is never sent to a URL from a body that failed. | A non-retryable configuration error | Error table |
+| Create | A retryable error. The exception is a failed redirect check, which raises a non-retryable `ConfigurationError`. The host app is never sent to a URL from a body that failed. | A non-retryable configuration error | Error table |
 | Grant / Refresh | A token error that is never retried automatically, because each call may count against the 2-per-hour limit (C4, U5) | Token error, not retried | Error table, including the off-list `9999` (C11) |
 
 **No Content-Type check.** The JSON parse and the shape check already provide the safety. Requiring `application/json` would only turn a mislabelled but valid response into an outage.
@@ -89,7 +93,7 @@ Every row above has a fixture spec. They include at least these cases:
   - `statusCode` `"0000"` is not a marker.
   - Bodies with both a marker and success fields are errors.
 - **Redirect URLs**
-  - A production client rejects the sandbox host.
+  - A production client rejects the sandbox host with a non-retryable `ConfigurationError`.
   - These URLs are rejected: `http://`, a userinfo trick (`https://payment.bkash.com@evil.example`), a lookalike host (`payment.bkash.com.evil.example`) and a non-default port.
 - **Amounts**
   - Accepted: `"20"`, `"20.00"`, `"16.0"`.
