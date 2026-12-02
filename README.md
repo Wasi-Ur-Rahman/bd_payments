@@ -1,0 +1,236 @@
+# bd_payments
+
+> **Status: design phase. Nothing here is implemented yet.** This README shows the *planned* v0.1 API. The decisions behind it are in [`docs/adr/`](docs/adr/), and the terms are defined in [`GLOSSARY.md`](GLOSSARY.md).
+
+> **Unofficial.** Not affiliated with, endorsed by or supported by bKash Limited. bKash is a trademark of its owner. Use at your own risk: check behaviour against your merchant agreement and bKash's official documentation, and run the go-live checklist before taking real payments.
+
+One provider-agnostic Ruby API for Bangladeshi payment gateways. v0.1 covers **bKash tokenized checkout, API v2** only.
+
+The examples below use the core API directly. The planned Rails helper will wrap most of this.
+
+## Single merchant
+
+```ruby
+# config/initializers/bkash.rb
+BKASH = BdPayments.client(
+  :bkash,
+  api_version: :v2,
+  environment: ENV.fetch("BKASH_ENVIRONMENT").to_sym,   # :sandbox or :production; never inferred from Rails.env
+  credentials: BdPayments::Bkash::Credentials.new(
+    **Rails.application.credentials.bkash.slice(:username, :password, :app_key, :app_secret)
+  ),
+  token_store: Rails.cache
+)
+```
+
+### Checkout: store first, then Create, then redirect
+
+```ruby
+class BkashCheckoutsController < ApplicationController
+  def create
+    order = current_user.orders.find(params[:order_id])
+    reference = BdPayments.generate_reference(prefix: "ord")
+    row = order.bkash_payments.create!(reference:, amount: order.total, currency: "BDT", status: "creating")
+
+    begin
+      created = BKASH.create(reference:, amount: order.total, currency: "BDT",
+                             callback_url: bkash_callback_url, payer_reference: order.id.to_s)
+    rescue BdPayments::Error, ArgumentError => e
+      row.update!(status: "create_failed")   # never leave a row "creating"
+      raise if e.is_a?(ArgumentError)        # a programmer error: let it surface
+      return redirect_to(order_path(order), alert: "bKash is unavailable right now. Please try again.")
+    end
+
+    # Conditional: a sweeper may already have marked a slow row create_failed.
+    won = BkashPayment.where(id: row.id, status: "creating")
+                      .update_all(**created.payment.to_h, status: "pending")
+    return redirect_to(order_path(order), alert: "That took too long. Please try again.") unless won == 1
+
+    redirect_to created.redirect_url, allow_other_host: true
+  end
+end
+```
+
+### Callback: a hint, never a confirmation
+
+```ruby
+class BkashCallbacksController < ApplicationController
+  def show
+    callback = BKASH.parse_callback(params)   # reads only the payment ID and status
+    return head(:bad_request) if callback.payment_id.nil?
+
+    row = BkashPayment.find_by(payment_id: callback.payment_id)
+    return head(:not_found) unless row
+
+    if callback.reported_status == :success
+      row.queue_execute!   # the atomic "one active payment per payable" step; raises if another payment is active
+      ExecuteBkashPaymentJob.perform_later(row.id)
+      redirect_to processing_order_path(row.order)
+    else
+      redirect_to order_path(row.order), notice: "Payment not completed. You can try again."
+    end
+  end
+end
+```
+
+### Execute, verify and the final check
+
+```ruby
+class ExecuteBkashPaymentJob < ApplicationJob
+  def perform(row_id)
+    row = BkashPayment.find(row_id)
+    return VerifyBkashPaymentJob.perform_later(row.id) if row.status == "executing"   # retried after the commit: verify, never re-send
+    return unless row.status == "execute_queued"
+
+    # Must run OUTSIDE any transaction: the block's UPDATE has to be committed before Execute is sent.
+    result = BKASH.execute(row.to_bd_payment) do |attempted_at|
+      won = BkashPayment.where(id: row.id, status: "execute_queued")
+                        .update_all(status: "executing", execute_attempted_at: attempted_at)
+      raise BkashPayment::LostRace unless won == 1
+    end
+
+    row.reload.apply_result!(result)
+  end
+end
+
+class VerifyBkashPaymentJob < ApplicationJob
+  def perform(row_id)
+    row = BkashPayment.find(row_id)
+    return unless row.status.in?(%w[executing ambiguous])
+
+    row.apply_result!(BKASH.verify(row.to_bd_payment))
+  end
+end
+
+class FinalCheckBkashPaymentJob < ApplicationJob
+  def perform(row_id)
+    row = BkashPayment.find(row_id)
+    owed = BkashPayment.where(id: row.id, status: "failed").where.not(final_check_at: nil)
+    result = BKASH.verify(row.to_bd_payment)
+
+    case result
+    in { status: :succeeded }
+      # late_completed is deliberately outside the one-active-payment index (ADR-0002)
+      won = owed.update_all(status: "late_completed", trx_id: result.trx_id, final_check_at: nil) == 1
+      LateCompletionAlert.deliver(row) if won   # promote it, or refund the duplicate
+    in { status: :failed }
+      owed.update_all(final_check_at: nil)      # check done: it was never paid
+    else
+      FinalCheckBkashPaymentJob.set(wait: 1.hour).perform_later(row.id)   # still unknown: check again later
+    end
+  end
+end
+
+class BkashPayment < ApplicationRecord
+  belongs_to :order
+  class LostRace < StandardError; end
+
+  def to_bd_payment
+    BdPayments::Payment.new(
+      gateway: gateway.to_sym, api_version: api_version.to_sym, environment: environment.to_sym,
+      credential_fingerprint:, payment_id:, reference:, amount:, currency:,
+      expires_at:, execute_attempted_at:
+    )
+  end
+
+  # Moves only out of executing/ambiguous, and only if nobody else moved first.
+  # A slow job can never overwrite a final state.
+  def apply_result!(result)
+    case result
+    in { status: :succeeded }
+      # Both writes go in one transaction. If mark_paid! fails, the transition rolls back too,
+      # and the retried job verifies again. Keep mark_paid! idempotent and limited to database
+      # writes; send emails or call other services after the commit.
+      BkashPayment.transaction do
+        order.mark_paid! if transition!("succeeded", trx_id: result.trx_id)
+      end
+    in { status: :failed, final_check_at: Time => at }
+      if transition!("failed", reason: result.reason.to_s, final_check_at: at)
+        FinalCheckBkashPaymentJob.set(wait_until: at).perform_later(id)
+      end
+    in { status: :failed }
+      transition!("failed", reason: result.reason.to_s)
+    in { status: :unknown, recheck_at: }
+      if transition!("ambiguous", reason: result.reason.to_s, recheck_at:)
+        VerifyBkashPaymentJob.set(wait_until: recheck_at).perform_later(id)
+      end
+    else
+      # :pending can't follow an Execute attempt, and a status added in a later
+      # version is one we don't know. Treat both as unknown.
+      VerifyBkashPaymentJob.set(wait: 5.minutes).perform_later(id) if transition!("ambiguous")
+    end
+  end
+
+  private
+
+  def transition!(to, **attrs)
+    BkashPayment.where(id:, status: %w[executing ambiguous]).update_all(status: to, **attrs) == 1
+  end
+end
+```
+
+## Multi-tenant (acts_as_tenant)
+
+The only difference is where the client comes from. Every tenant has its own credential set, its own tokens and its own token budget.
+
+```ruby
+class Shop < ApplicationRecord   # the tenant
+  encrypts :bkash_password, :bkash_app_secret
+
+  def bkash_client
+    BdPayments.client(
+      :bkash,
+      api_version: bkash_api_version.to_sym,
+      environment: bkash_environment.to_sym,
+      credentials: BdPayments::Bkash::Credentials.new(
+        username: bkash_username, password: bkash_password,
+        app_key: bkash_app_key, app_secret: bkash_app_secret
+      ),
+      token_store: Rails.cache,
+      label: "shop:#{id}"
+    )
+  end
+end
+
+class BkashPayment < ApplicationRecord
+  acts_as_tenant :shop
+  def client = shop.bkash_client   # always the payment's own tenant, never ActsAsTenant.current_tenant
+end
+
+# Jobs (this works with ActsAsTenant.configure { |c| c.require_tenant = true }):
+class VerifyBkashPaymentJob < ApplicationJob
+  def perform(row_id)
+    row = ActsAsTenant.without_tenant { BkashPayment.find(row_id) }
+    ActsAsTenant.with_tenant(row.shop) do
+      next unless row.status.in?(%w[executing ambiguous])
+
+      row.apply_result!(row.client.verify(row.to_bd_payment))
+    end
+  end
+end
+```
+
+- **Use a different callback URL for each tenant** (by subdomain or path), so the callback finds the payment inside its own tenant.
+- **Building a client per request is cheap.** Tokens live in a process-wide registry keyed by credential set, so it never causes extra token requests.
+- **If a job uses another tenant's client by mistake,** `execute` and `verify` raise before sending, because the payment's credential fingerprint doesn't match.
+
+## Rules your app must follow
+
+- **Never mark a payment paid because of callback parameters.** Only a `succeeded` result counts.
+- **Execute at most one payment per payable.** A second approved payment simply expires unexecuted.
+- **Commit the `execute` block outside any database transaction.** The Rails helper checks this; in plain Ruby it's up to you.
+- **Keep old credentials until the payments created with them have settled.** Rotating `app_key` or `username` changes the credential fingerprint, and payments created before the rotation can't be checked with the new client. Rotating `password` or `app_secret` doesn't change it.
+- **Use a token store that doesn't evict entries early.** A Redis configured with `allkeys-lru` can drop token-budget or lock entries under memory pressure. That could break bKash's limit of two token calls an hour and lock the merchant out for an hour.
+
+## Refunds
+
+- **v0.1 has no refund API** ([ADR-0014](docs/adr/0014-no-refund-api-in-v0-1.md)).
+- **Late completions are still caught.** The gem detects them, and the `late_completion` event carries everything you need to refund the duplicate yourself:
+  - the late payment's payment ID, transaction ID, amount, currency and reference;
+  - the payable's other payment, and its state.
+- **Refund it with bKash's own tools**, whatever bKash provides for your merchant account. This gem doesn't cover them.
+- **Refunds are planned for v0.2,** once the refund behaviours have been verified in the sandbox.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
