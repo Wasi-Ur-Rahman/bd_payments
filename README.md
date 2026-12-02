@@ -72,9 +72,17 @@ class BkashCallbacksController < ApplicationController
     return head(:bad_request) if callback.payment_id.nil? || callback.payment_id != row.payment_id
 
     if callback.reported_status == :success
-      row.queue_execute!   # the atomic "one active payment per payable" step; raises if another payment is active
-      ExecuteBkashPaymentJob.perform_later(row.id)
-      redirect_to processing_order_path(row.order)
+      case row.queue_execute!   # commits before it returns
+      in :queued
+        ExecuteBkashPaymentJob.perform_later(row.id)   # only now, after the commit
+        redirect_to processing_order_path(row.order)
+      in :already_queued   # a refresh or a repeated callback
+        redirect_to processing_order_path(row.order)
+      in :already_active   # another payment for this order is being executed or has succeeded
+        redirect_to order_path(row.order), notice: "This order is already being paid."
+      in :not_executable   # failed, expired, or too late to execute
+        redirect_to order_path(row.order), notice: "Payment not completed. You can try again."
+      end
     else
       redirect_to order_path(row.order), notice: "Payment not completed. You can try again."
     end
@@ -133,6 +141,24 @@ end
 class BkashPayment < ApplicationRecord
   belongs_to :order
   class LostRace < StandardError; end
+  ACTIVE = %w[execute_queued executing ambiguous succeeded].freeze
+
+  # The atomic "one active payment per payable" step (ADR-0002). It returns
+  # :queued, :already_queued, :already_active or :not_executable, and never raises for them.
+  def queue_execute!
+    BkashPayment.transaction do
+      order.lock!   # one decision per order at a time
+      reload
+      next :already_queued if status.in?(ACTIVE)
+      next :not_executable unless status == "pending" && expires_at > Time.current
+      next :already_active if order.bkash_payments.where(status: ACTIVE).where.not(id:).exists?
+
+      update!(status: "execute_queued")
+      :queued
+    end
+  rescue ActiveRecord::RecordNotUnique   # the one-active-payment index, as a backstop
+    :already_active
+  end
 
   def to_bd_payment
     BdPayments::Payment.new(

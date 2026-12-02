@@ -6,6 +6,7 @@ date: 2026-12-02
 # Rails layer: the gem owns the state machine, the host owns the code it customises
 
 Amended 2026-12-02 (PR #5 review): success is committed before fulfilment. Fulfilment now runs in a separate transaction, with `SweepJob` as the retry path.
+Amended 2026-12-02 (PR #5 review): `queue_execute!` returns an outcome (`:queued`, `:already_queued`, `:already_active`, `:not_executable`) instead of raising.
 
 The money-critical rules (ADR-0001 to ADR-0003) are enforced in one state machine. That state machine ships in the gem, so safety fixes reach every app when it upgrades.
 
@@ -73,11 +74,19 @@ There is no other path.
    - The callback doesn't need a user session: the customer may come back with an expired session.
 2. **Find.** `bd_payments_find` looks the record up by reference, **without a tenant** (the reference index is global). If there's no record, the response is 404. Everything after this runs inside `bd_payments_around(record)`.
 3. **Check.** `parse_callback(params)`. If the payment ID is `nil`, or differs from `record.payment_id`, the response is 400. A forged or swapped payment ID can't touch another record.
-4. **`reported_status == :success`** → `record.queue_execute!`:
-   - In one transaction, it locks the payable and makes the `pending → execute_queued` update.
-   - If the partial index rejects the update because another payment is active, the record stays `pending` and the customer sees an "already being paid" page.
-   - **It's idempotent.** A record that's already queued, executing, ambiguous or succeeded is left alone, and the customer goes to the processing page.
-   - The job is **enqueued only after the commit**. On Rails that supports it, that's `enqueue_after_transaction_commit`; otherwise the enqueue happens after the transaction block.
+4. **`reported_status == :success`** → `record.queue_execute!`.
+   - It locks the payable and decides inside one transaction.
+   - It **returns** one of four outcomes and never raises for any of them.
+   - The one-active-payment constraint is the backstop for the lock: a uniqueness violation returns `:already_active`.
+
+   | Returns | Meaning | What the callback does |
+   |---|---|---|
+   | `:queued` | `pending → execute_queued` committed | Enqueues `ExecuteJob`, then redirects to the processing page |
+   | `:already_queued` | This payment is already `execute_queued`, `executing`, `ambiguous` or `succeeded`, e.g. after a refresh or a repeated callback | Redirects to the processing page; nothing is enqueued |
+   | `:already_active` | Another payment for the payable is active | Shows the "already being paid" page |
+   | `:not_executable` | This payment can't be executed any more: `failed`, `expired`, `create_failed`, `late_completed`, or too close to expiry | Shows the "not completed, try again" page |
+
+   `queue_execute!` commits before it returns, so the `:queued` enqueue always happens **after the commit**. An enqueue inside the transaction could run before the commit, see `pending`, exit, and leave the row stuck.
 5. **Any other `reported_status`:** the record stays `pending` (ADR-0003). The customer sees "not completed, try again" and can start a new payment straight away.
 6. **The response is always a redirect**, either to the processing page or to the "not completed" page.
 7. **There is no option to trust callback parameters.** Only `apply_result!`, given a returned `PaymentResult`, can make a record `succeeded`.
