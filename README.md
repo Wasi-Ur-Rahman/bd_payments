@@ -36,7 +36,8 @@ class BkashCheckoutsController < ApplicationController
       created = BKASH.create(reference:, amount: order.total, currency: "BDT",
                              callback_url: bkash_callback_url(reference:), payer_reference: order.id.to_s)
     rescue BdPayments::Error, ArgumentError => e
-      row.update!(status: "create_failed")   # never leave a row "creating"
+      # Never leave a row "creating". Conditional, like every state change.
+      BkashPayment.where(id: row.id, status: "creating").update_all(status: "create_failed")
       raise if e.is_a?(ArgumentError)        # a programmer error: let it surface
       return redirect_to(order_path(order), alert: "bKash is unavailable right now. Please try again.")
     end
@@ -91,6 +92,10 @@ end
 ```
 
 ### Execute, verify and the final check
+
+These jobs show the minimum. The Rails helper's versions (ADR-0010) also do two more things:
+- **`discard_on LostRace`:** a duplicate job ends quietly.
+- **Token limits:** they handle `TokenRateLimitedError` by retrying at `retry_after`, or by expiring the payment if that would be too late.
 
 ```ruby
 class ExecuteBkashPaymentJob < ApplicationJob
