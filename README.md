@@ -122,6 +122,16 @@ class VerifyBkashPaymentJob < ApplicationJob
 end
 
 class FinalCheckBkashPaymentJob < ApplicationJob
+  class StillUnknown < StandardError; end
+
+  # A Query after expiry is undocumented (U16) and might never get an answer.
+  # Retry hourly, then give up loudly so a person checks the payment by hand.
+  retry_on StillUnknown, wait: 1.hour, attempts: 24 do |job, _error|
+    row = BkashPayment.find(job.arguments.first)
+    row.update_columns(final_check_abandoned_at: Time.current)
+    FinalCheckAlert.gave_up(row)
+  end
+
   def perform(row_id)
     row = BkashPayment.find(row_id)
     owed = BkashPayment.where(id: row.id, status: "failed").where.not(final_check_at: nil)
@@ -131,11 +141,11 @@ class FinalCheckBkashPaymentJob < ApplicationJob
     in { status: :succeeded }
       # late_completed is deliberately outside the one-active-payment index (ADR-0002)
       won = owed.update_all(status: "late_completed", trx_id: result.trx_id, final_check_at: nil) == 1
-      LateCompletionAlert.deliver(row) if won   # promote it, or refund the duplicate
+      row.reload.resolve_late_completion! if won
     in { status: :failed }
-      owed.update_all(final_check_at: nil)      # check done: it was never paid
+      owed.update_all(final_check_at: nil)   # check done: it was never paid
     else
-      FinalCheckBkashPaymentJob.set(wait: 1.hour).perform_later(row.id)   # still unknown: check again later
+      raise StillUnknown                      # retried hourly, up to 24 times
     end
   end
 end
@@ -192,6 +202,27 @@ class BkashPayment < ApplicationRecord
       # version is one we don't know. Treat both as unknown.
       VerifyBkashPaymentJob.set(wait: 5.minutes).perform_later(id) if transition!("ambiguous")
     end
+  end
+
+  # ADR-0014: if the order has no other active payment, promote the late completion to
+  # succeeded and fulfil it. Otherwise alert, so a person refunds one of the two by hand.
+  def resolve_late_completion!
+    other = nil
+    outcome = BkashPayment.transaction do
+      order.lock!
+      other = order.bkash_payments.where(status: ACTIVE).where.not(id:).first
+      next :other_active if other
+
+      promoted = BkashPayment.where(id:, status: "late_completed").update_all(status: "succeeded") == 1
+      promoted ? :promoted : :handled_elsewhere
+    end
+
+    case outcome
+    when :promoted     then fulfil!
+    when :other_active then LateCompletionAlert.deliver(self, other_payment: other)   # refund details: ADR-0014
+    end
+  rescue ActiveRecord::RecordNotUnique   # another payment became active at the same moment
+    LateCompletionAlert.deliver(self, other_payment: order.bkash_payments.where(status: ACTIVE).where.not(id:).first)
   end
 
   # Runs after success has been committed, in its own transaction. If it fails, the payment
