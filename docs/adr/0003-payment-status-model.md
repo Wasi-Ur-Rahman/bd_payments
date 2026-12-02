@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Four payment statuses, a documented reason set, and a match check before success
 
+Amended 2026-12-02 (PR #5 review): `final_check_at` is set on every `failed` result where Execute was sent (ADR-0001), not only on `not_completed_in_window`.
+
 Gateways use different status names, and bKash documents only two values for Query (U15, C9). So the gem reports four gateway-neutral statuses. Each one corresponds to one action in the host app, and each comes with a documented `reason`.
 
 Anything undocumented, missing or mismatched becomes `unknown`. It never becomes `failed`, and never `succeeded`:
@@ -29,6 +31,7 @@ The status set is closed. Adding a status is a breaking change. The docs tell ho
 - The list is documented. New reasons may be added before 1.0, but an existing reason never changes meaning.
 - A host that meets a reason it doesn't know treats it as the general case of that status.
 - Every result carries `gateway_code` whenever the gateway sent one.
+- **Every `failed` result where Execute was sent carries `final_check_at`**, whatever its reason, until the final-check time has passed (ADR-0001). A `failed` result for a payment that was never executed has none.
 
 | Reason | Status | Meaning |
 |---|---|---|
@@ -36,7 +39,7 @@ The status set is closed. Adding a status is a breaking change. The docs tell ho
 | `declined` | `failed` | The gateway refused the payment, for example because of limits or account checks. |
 | `insufficient_balance` | `failed` | The payer's balance was too low (bKash `2023`). |
 | `expired` | `failed` | Payment expiry passed without an Execute. |
-| `not_completed_in_window` | `failed` | Execute's outcome was ambiguous, and the payment still wasn't completed when the settling window ended. A final check is owed, so `final_check_at` is set. |
+| `not_completed_in_window` | `failed` | Execute's outcome was ambiguous, and the payment still wasn't completed when the settling window ended. A final check is owed. |
 | `other` | `failed` | A definite refusal with no specific reason. `gateway_code` holds the raw code. |
 | `ambiguous_execute` | `unknown` | Execute's outcome is ambiguous, and the settling window hasn't ended (ADR-0001). |
 | `mismatch` | `unknown` | The gateway reports the payment as completed, but the match check failed. |

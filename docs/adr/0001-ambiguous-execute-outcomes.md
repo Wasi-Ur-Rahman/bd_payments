@@ -5,6 +5,8 @@ date: 2026-12-01
 
 # Ambiguous Execute outcomes: report unknown, never retry or recreate
 
+Amended 2026-12-02 (PR #5 review): the final check now covers every executed payment reported `failed`, including Execute declines, not only settled ambiguous ones.
+
 bKash's advice: if Execute doesn't answer within 30 s, call Query, and if Query says `Initiated`, create a new payment ([Execute Payment › "Pending payments"](https://developer.bka.sh/docs/execute-payment-4); [Tokenized Without Agreement › Payment Flow](https://developer.bka.sh/docs/tokenized-without-agreement)). The docs don't say whether a timed-out Execute can still complete after that Query (U14). If it can, following the advice charges the customer twice.
 
 So the gem:
@@ -42,7 +44,11 @@ So the gem:
      - A host that doesn't know the exact time may pass any later time.
    - After the window, `Initiated` is reported as `failed` with reason `not_completed_in_window` (ADR-0003). The payment is then no longer active, so another payment for the same payable may be executed (ADR-0002).
 7. **Final check.**
-   - It applies to every payment whose ambiguous Execute was later settled as not paid. Payments that were never executed don't need one, because no money moves before Execute.
+   - It applies to **every payment that Execute was sent for and that was reported `failed`**. That covers an ambiguous Execute settled after the window, and an Execute that returned a decline code (ADR-0006).
+     - Decline rows are inferred until the sandbox confirms them.
+     - Even a confirmed row doesn't switch the check off: a mocked sandbox can't prove that production never completes late. The cost is one Query per failed payment.
+   - Payments that were never executed don't need a final check, because no money moves before Execute.
+   - `final_check_at` is set on such a `failed` result only while the final-check time is still in the future. The final check's own result therefore carries none, so it can't schedule itself again.
    - The check is one verification at **payment expiry** plus a margin. Expiry is 24 h after Create, measured from **our** clock when the Create response arrived. That time is never earlier than bKash's, and it avoids parsing bKash's timestamps (C8, U32).
    - Default margin: **1 hour**, one constant, **UNVERIFIED** (U16).
    - `Completed` at the final check is a late completion. The host refunds the duplicate.

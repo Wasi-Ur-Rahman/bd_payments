@@ -98,7 +98,7 @@ _Avoid_: polling, callback check
 The period after an ambiguous Execute during which a "not completed" status from the gateway isn't trusted as final.
 
 **Final check**:
-The last verification of a payment whose ambiguous Execute was settled as not paid. It runs after the payment's expiry.
+The last verification of a payment that was executed but reported failed. It runs after the payment's expiry.
 
 **Late completion**:
 A payment that was reported as not paid but that the gateway later shows as completed.

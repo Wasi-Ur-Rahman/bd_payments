@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # `execute` and `verify` return outcomes; only pre-send failures raise
 
+Amended 2026-12-02 (PR #5 review): a `failed` result from an Execute decline code also carries `final_check_at` (ADR-0001).
+
 Payment outcomes are never exceptions. If `execute` raised on a decline or a timeout, a generic `rescue => e; payment.failed!` would turn an ambiguous Execute into a false `failed`. That frees the payable (ADR-0002) and can lead to a double charge, and job systems also retry jobs that raise.
 
 So:
@@ -67,7 +69,7 @@ Each row has these fields:
 | `verified` | True only when we have observed the behaviour ourselves in the sandbox |
 
 **How the table is used.** There are exactly three rules, written once:
-- **Execute.** If the row has a `failed_reason`, the result is `failed` with that reason. Any other row, and any unrecognised code, gives `unknown`/`ambiguous_execute`. ADR-0001's settling window then resolves it.
+- **Execute.** If the row has a `failed_reason`, the result is `failed` with that reason, and with `final_check_at` (ADR-0001). Any other row, and any unrecognised code, gives `unknown`/`ambiguous_execute`. ADR-0001's settling window then resolves it.
 - **Query.** Every code gives `unknown`/`verification_failed`.
 - **Create.** The category picks the exception class:
   - `credential` raises `AuthenticationError`;
@@ -80,7 +82,7 @@ Each row has these fields:
 - `failed_reason` is set only on `declined` and `customer_abandoned` rows, and only to reasons listed in ADR-0003.
 - `verified: true` requires a sandbox experiment ID as the `source`.
 
-**One judgement call: inferred declined rows may set `failed`.** That frees the payable right away, so a customer with insufficient balance can retry immediately instead of waiting out the settling window. "Insufficient balance" can't plausibly mean money moved, so the money risk is negligible. E4 is meant to confirm these rows.
+**One judgement call: inferred declined rows may set `failed`.** That frees the payable right away, so a customer with insufficient balance can retry immediately instead of waiting out the settling window. "Insufficient balance" can't plausibly mean money moved, so the money risk is negligible. E4 is meant to confirm these rows. Whatever E4 shows, the final check (ADR-0001) still covers every one of them.
 
 ## Results
 
