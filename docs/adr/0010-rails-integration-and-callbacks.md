@@ -6,6 +6,7 @@ date: 2026-12-02
 # Rails layer: the gem owns the state machine, the host owns the code it customises
 
 Amended 2026-12-02 (PR #5 review): success is committed before fulfilment. Fulfilment now runs in a separate transaction, with `SweepJob` as the retry path.
+Amended 2026-12-02 (PR #5 review): `ExecuteJob` handles `PaymentExpiredError` with the conditional `execute_queued → expired` update.
 Amended 2026-12-02 (PR #5 review): `queue_execute!` returns an outcome (`:queued`, `:already_queued`, `:already_active`, `:not_executable`) instead of raising.
 
 The money-critical rules (ADR-0001 to ADR-0003) are enforced in one state machine. That state machine ships in the gem, so safety fixes reach every app when it upgrades.
@@ -111,6 +112,7 @@ All jobs load the record with `bd_payments_find` and do their work inside `bd_pa
 
 - **`ExecuteJob`**
   - A record already `executing` leads to `VerifyJob`. Execute is never re-sent.
+  - **`PaymentExpiredError`** (ADR-0006, ADR-0009) means nothing was sent. The job makes the conditional update `execute_queued → expired`, and the processing page shows "couldn't complete".
   - It uses `discard_on LostRace`.
   - It retries with `retry_on TokenRateLimitedError`, waiting until `retry_after`. That's safe because no Execute was sent.
   - **It doesn't retry past expiry.** If `retry_after` is later than `expires_at` minus the maximum request duration, it stops. It then makes the same conditional update `SweepJob` would (`execute_queued → expired`), so the processing page shows "couldn't complete" immediately and the payable is freed. `SweepJob` remains the backstop.

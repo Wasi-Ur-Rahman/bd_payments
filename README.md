@@ -107,6 +107,8 @@ class ExecuteBkashPaymentJob < ApplicationJob
     end
 
     row.reload.apply_result!(result)
+  rescue BdPayments::PaymentExpiredError   # nothing was sent: too close to expiry
+    BkashPayment.where(id: row.id, status: "execute_queued").update_all(status: "expired")
   end
 end
 

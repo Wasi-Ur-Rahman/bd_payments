@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Public API: cheap immutable clients, a `Payment` value object, a required execute block
 
+Amended 2026-12-02 (PR #5 review): the near-expiry guard raises `BdPayments::PaymentExpiredError`, not `ArgumentError`.
+
 The API has to serve single-merchant and multi-tenant apps alike, with no global configuration (CLAUDE.md). It also has to make the safety rules of ADR-0001 to ADR-0008 hard to skip. So:
 - clients are immutable and cheap to build, and token state lives in a process-wide registry;
 - `execute` and `verify` take one value object, `BdPayments::Payment`, in which every field is required;
@@ -42,11 +44,14 @@ It's built with `Data.define`, so every field is required. A forgotten field rai
 
 ## `execute` checks before sending
 
-Before anything is sent, `execute` raises `ArgumentError` if any of these is true:
+Before anything is sent, `execute` raises **`ArgumentError`** for programmer errors:
 - no block was given;
 - `payment.execute_attempted_at` is already set, because a payment is never executed twice;
-- less than the client's maximum request duration remains before `expires_at`. Our `expires_at` is measured when the Create response arrives (ADR-0001), so it's slightly later than bKash's own;
 - the payment's `api_version`, environment or credential fingerprint differs from the client's (ADR-0008).
+
+It raises **`BdPayments::PaymentExpiredError`** when less than the client's maximum request duration remains before `expires_at`.
+- This is a condition that can happen at runtime, not a programmer error, so it gets its own class. The host handles it by expiring the payment (ADR-0010).
+- Our `expires_at` is measured when the Create response arrives (ADR-0001), so it's slightly later than bKash's own.
 
 The order of steps is ADR-0006's: validate, get a token, yield to the block, send.
 

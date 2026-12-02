@@ -55,8 +55,9 @@ Plain-Ruby core; Rails integration is optional and lives behind a Railtie.
   was provably sent. Every outcome after sending (declined, ambiguous,
   mismatch) is a returned result, never an exception. There are no bang
   variants. Everything else raises. Root is `BdPayments::Error`, with
-  `ConfigurationError`, `AuthenticationError` (`TokenRateLimitedError`),
-  `NetworkError` (`TimeoutError`) and `GatewayError`. Bad arguments raise
+  `ConfigurationError`, `PaymentExpiredError`, `AuthenticationError`
+  (`TokenRateLimitedError`), `NetworkError` (`TimeoutError`) and
+  `GatewayError`. Bad arguments raise
   Ruby's `ArgumentError`. Every error carries operation, category, gateway
   code and message, and `retryable?`. Per-code classification is one data
   table, never scattered conditionals.

@@ -5,6 +5,7 @@ date: 2026-12-02
 
 # `execute` and `verify` return outcomes; only pre-send failures raise
 
+Amended 2026-12-02 (PR #5 review): added `PaymentExpiredError` for an `execute` refused near expiry. It used to be an `ArgumentError`.
 Amended 2026-12-02 (PR #5 review): a `failed` result from an Execute decline code also carries `final_check_at` (ADR-0001).
 
 Payment outcomes are never exceptions. If `execute` raised on a decline or a timeout, a generic `rescue => e; payment.failed!` would turn an ambiguous Execute into a false `failed`. That frees the payable (ADR-0002) and can lead to a double charge, and job systems also retry jobs that raise.
@@ -18,7 +19,7 @@ So:
 
 | Method | Returns | Raises |
 |---|---|---|
-| `execute`, `verify` | A `PaymentResult` for anything after the request is sent: declined, ambiguous, mismatch, wrong API version, a failed Query | Only **before** sending: `ArgumentError`, `ConfigurationError`, or a token error |
+| `execute`, `verify` | A `PaymentResult` for anything after the request is sent: declined, ambiguous, mismatch, wrong API version, a failed Query | Only **before** sending: `ArgumentError`, `ConfigurationError`, a token error, or `PaymentExpiredError` (`execute` only) |
 | `create` | A `CreateResult` (payment ID, redirect URL, `expires_at`) | Any failure. There's no payment to describe, so an exception is the right tool. |
 | Token calls (internal) | n/a | `AuthenticationError` and its subclasses |
 
@@ -31,7 +32,7 @@ There are **no bang variants** (`execute!`, `verify!`) that raise on `failed` or
 3. Yield to the host's block. The host makes the conditional update execute-queued → executing, setting `execute_attempted_at`, and commits (ADR-0001). If the update loses, the block raises and nothing is sent.
 4. Send Execute.
 
-Steps 1–3 may raise. Any failure there leaves the payment execute-queued, because nothing was sent. From step 4 on, every outcome is a returned result.
+Steps 1–3 may raise. Any failure there leaves the payment execute-queued, because nothing was sent. Step 1 includes the expiry guard: if less than the maximum request duration remains before `expires_at`, it raises `PaymentExpiredError`. From step 4 on, every outcome is a returned result.
 
 `verify` follows steps 1, 2 and 4. ADR-0009 gives the exact block signature; this ADR fixes only the order.
 
@@ -41,6 +42,7 @@ Steps 1–3 may raise. Any failure there leaves the payment execute-queued, beca
 ::ArgumentError                    # bad arguments: a programmer error, deliberately not a BdPayments::Error
 BdPayments::Error                  # operation, category, gateway_code, gateway_message, retryable?
 ├── ConfigurationError             # bad client setup or override, wrong API version on Create, configuration codes
+├── PaymentExpiredError            # execute refused before sending: too close to payment expiry (not retryable)
 ├── AuthenticationError            # token grant/refresh failed, credential codes
 │   └── TokenRateLimitedError      # token budget spent; carries retry_after (ADR-0007)
 ├── NetworkError                   # transport failure on Create or token calls
