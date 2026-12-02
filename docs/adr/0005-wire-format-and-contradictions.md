@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # Wire format: one form per request, tolerate only v2-internal contradictions
 
+Amended 2026-12-02 (PR #5 review): the v1.2.0-beta signature check applies to payment APIs only. Token responses aren't checked (ADR-0004).
+
 The v2 docs contradict themselves in a few places: the `Authorization` form (C1), the redirect-URL key (C2), the field name of the merchant reference, and timestamps (C8). They also differ from v1.2.0-beta in key casing (U1, U10).
 
 We handle this with three rules:
@@ -33,7 +35,8 @@ Every choice is one row in a single `Bkash::Wire` table. Settling an unknown mea
 
 ## v1.2.0-beta signatures
 
-- **What counts.** A response to a payment API that contains any of `paymentID`, `trxID`, `errorCode` or `errorMessage` has a v1.2.0-beta signature. The Wire table lists these as rejected spellings.
+- **What counts.** A response to a **payment API** (Create, Execute, Query) that contains any of `paymentID`, `trxID`, `errorCode` or `errorMessage` has a v1.2.0-beta signature. The Wire table lists these as rejected spellings.
+- **Token responses aren't checked.** The research found no key that marks a v1.2.0-beta token response. In token responses, `errorCode` and `errorMessage` are plain error markers (ADR-0004).
 - **When it's checked.** The check runs **before** the error-marker check in ADR-0004.
   - So a v1.2 error body on Execute is a version mismatch, not a decline, even though both versions use the same error codes.
   - The reason is that a wrong API version is a configuration problem that needs a human.
@@ -44,7 +47,7 @@ Every choice is one row in a single `Bkash::Wire` table. Settling an unknown mea
 | Execute | `unknown`/`api_version_mismatch`. Money may have moved. |
 | Query (`verify`) | `unknown`/`api_version_mismatch` |
 | Create | A non-retryable configuration error |
-| Grant / Refresh | A token error that is not retried (ADR-0004) |
+| Grant / Refresh | Not checked. Any token failure is a token error that isn't retried (ADR-0004). |
 
 ## Amount input
 

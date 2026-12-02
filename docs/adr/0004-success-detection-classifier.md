@@ -5,6 +5,7 @@ date: 2026-12-02
 
 # Success is an allow-list, decided by one pure classifier per adapter
 
+Amended 2026-12-02 (PR #5 review): spelled out which signature and marker lists apply to payment APIs and which to token APIs.
 Amended 2026-12-02 (PR #5 review): a failed redirect check on Create raises a non-retryable `ConfigurationError`, not a retryable error.
 
 No v2 page documents HTTP status codes. v2 success bodies carry no status code, and errors carry `externalCode` (U8). So each adapter has one pure function that sorts a response into one of three outcomes: success, gateway error or ambiguous. The function takes `(operation, http_status, raw_body, exception)`, makes no HTTP calls and keeps no state.
@@ -21,10 +22,15 @@ A response is a success only if all of these hold:
 1. **No transport exception** was raised: no timeout, reset or TLS error.
 2. **The HTTP status is 2xx.**
 3. **The body parses as a JSON object.** Numbers are parsed as BigDecimal, never Float.
-4. **The body has no v1.2.0-beta signature** (ADR-0005). This check runs before the error-marker check, so on Execute or Query a v1.2 error body becomes `api_version_mismatch`, not a decline.
-5. **No error marker is present.** The markers are `externalCode`, `errorCode`, `internalCode`, `errorMessageEn` and `errorMessage`, plus a `statusCode` other than `"0000"`.
+4. **The body has no v1.2.0-beta signature** (ADR-0005). This applies only to payment APIs (see the next table). It runs before the error-marker check, so on Execute or Query a v1.2 error body becomes `api_version_mismatch`, not a decline.
+5. **No error marker is present.** Which keys count depends on the kind of response (next table).
    - A marker counts as **absent** when the key is missing, null or an empty string.
    - Any other value counts, including whitespace and `0`.
+
+   | Response kind | Step 4: v1.2.0-beta signature | Step 5: error markers |
+   |---|---|---|
+   | **Payment APIs:** Create, Execute, Query | Checked. The signature keys are `paymentID`, `trxID`, `errorCode` and `errorMessage` (ADR-0005). | `externalCode`, `internalCode`, `errorMessageEn`, and a `statusCode` other than `"0000"`. `errorCode` and `errorMessage` never get this far, because step 4 catches them as signatures. |
+   | **Token APIs:** Grant, Refresh | **Not checked.** The research found no key that marks a v1.2.0-beta token response (§1.6), and every token failure is already a token error that isn't retried. | A `statusCode` other than `"0000"`, which is the documented token error shape (`9999`, C11). `externalCode`, `internalCode`, `errorCode`, `errorMessageEn` and `errorMessage` also count, as a safety net. |
 6. **The body has the shape the operation expects** (next table).
    - Unknown extra fields are ignored.
    - An unexpected value in a known field fails the check.
@@ -79,7 +85,7 @@ Otherwise Create raises a **non-retryable `ConfigurationError`**, and the URL is
 | Execute | `unknown`/`ambiguous_execute` (ADR-0001) | `unknown`/`api_version_mismatch` | Looked up in the error table |
 | Query (`verify`) | `unknown`/`verification_failed`. A read is safe to recheck. | `unknown`/`api_version_mismatch` | Error table |
 | Create | A retryable error. The exception is a failed redirect check, which raises a non-retryable `ConfigurationError`. The host app is never sent to a URL from a body that failed. | A non-retryable configuration error | Error table |
-| Grant / Refresh | A token error that is never retried automatically, because each call may count against the 2-per-hour limit (C4, U5) | Token error, not retried | Error table, including the off-list `9999` (C11) |
+| Grant / Refresh | A token error that is never retried automatically, because each call may count against the 2-per-hour limit (C4, U5) | Not checked for token APIs (step 4) | Error table, including the off-list `9999` (C11) |
 
 **No Content-Type check.** The JSON parse and the shape check already provide the safety. Requiring `application/json` would only turn a mislabelled but valid response into an outage.
 
