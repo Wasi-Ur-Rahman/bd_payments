@@ -3,3 +3,12 @@ docs/gateways/*/
 
 # Local test state (live-suite token file, etc.); never commit
 /tmp/
+
+# Bundler, build and test output
+/.bundle/
+/pkg/
+*.gem
+/.rspec_status
+/coverage/
+/.yardoc/
+/doc/
