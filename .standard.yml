@@ -1,0 +1,6 @@
+# Lint for the oldest supported Ruby (ADR-0013).
+#
+# Standard turns Style/FrozenStringLiteralComment off, and extend_config can't
+# turn one of its cops back on, so spec/frozen_string_literal_spec.rb enforces
+# the magic comment instead.
+ruby_version: 3.3
