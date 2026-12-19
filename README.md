@@ -91,6 +91,10 @@ class BkashCallbacksController < ApplicationController
 end
 ```
 
+**The processing page** polls a status action that reads only your database and never calls bKash, so polling customers can't cause a storm of Query and token requests (ADR-0010).
+- The action answers with a coarse state only: processing, succeeded, couldn't complete, or not completed.
+- It checks that the current session owns the payable. "Not found" and "not yours" both return 404.
+
 ### Execute, verify and the final check
 
 These jobs show the minimum. The Rails helper's versions (ADR-0010) also do two more things:
@@ -127,19 +131,19 @@ class VerifyBkashPaymentJob < ApplicationJob
 end
 
 class FinalCheckBkashPaymentJob < ApplicationJob
-  class StillUnknown < StandardError; end
-
-  # A Query after expiry is undocumented (U16) and might never get an answer.
-  # Retry hourly, then give up loudly so a person checks the payment by hand.
-  retry_on StillUnknown, wait: 1.hour, attempts: 24 do |job, _error|
-    row = BkashPayment.find(job.arguments.first)
-    row.update_columns(final_check_abandoned_at: Time.current)
-    FinalCheckAlert.gave_up(row)
-  end
+  # A Query after expiry is undocumented (U16) and might never get an answer. So an
+  # unknown result is checked again hourly, this many times in all, and then a person
+  # checks the payment by hand.
+  MAX_ATTEMPTS = 24
 
   def perform(row_id)
     row = BkashPayment.find(row_id)
-    owed = BkashPayment.where(id: row.id, status: "failed").where.not(final_check_at: nil)
+    # The attempt count lives on the row, not in the job system, so a sweeper that
+    # enqueues this job again can't restart it (ADR-0010).
+    owed = BkashPayment.where(id: row.id, status: "failed", final_check_abandoned_at: nil)
+                       .where.not(final_check_at: nil)
+    return unless owed.exists?   # already checked, or given up on
+
     result = BKASH.verify(row.to_bd_payment)
 
     case result
@@ -150,11 +154,37 @@ class FinalCheckBkashPaymentJob < ApplicationJob
     in { status: :failed }
       owed.update_all(final_check_at: nil)   # check done: it was never paid
     else
-      raise StillUnknown                      # retried hourly, up to 24 times
+      still_unknown(owed, row)
+    end
+  end
+
+  private
+
+  def still_unknown(owed, row)
+    attempts = row.final_check_attempts + 1
+    # Conditional on the count we read, so a duplicate job can't count the same round twice.
+    this_round = owed.where(final_check_attempts: row.final_check_attempts)
+
+    if attempts >= MAX_ATTEMPTS
+      gave_up = this_round.update_all(final_check_attempts: attempts, final_check_abandoned_at: Time.current) == 1
+      FinalCheckAlert.gave_up(row) if gave_up
+    else
+      # final_check_at moves too, so a sweeper sees the row as overdue only if this job is lost.
+      next_at = 1.hour.from_now
+      won = this_round.update_all(final_check_attempts: attempts, final_check_at: next_at) == 1
+      self.class.set(wait_until: next_at).perform_later(row.id) if won
     end
   end
 end
 
+# Columns (ADR-0010):
+# - every BdPayments::Payment field: gateway, api_version, environment, credential_fingerprint,
+#   payment_id, reference, amount, currency, expires_at, execute_attempted_at;
+# - order_id, status, reason, gateway_code, trx_id, recheck_at, fulfilled_at;
+# - final_check_at, final_check_attempts (default 0), final_check_abandoned_at;
+# - fulfilment_attempts (default 0).
+# Indexes: a global unique index on reference, and the one-active-payment index (ADR-0002).
+# The Rails helper's generator will write this migration, with a polymorphic payable in place of order_id.
 class BkashPayment < ApplicationRecord
   belongs_to :order
   class LostRace < StandardError; end
@@ -167,6 +197,8 @@ class BkashPayment < ApplicationRecord
       order.lock!   # one decision per order at a time
       reload
       next :already_queued if status.in?(ACTIVE)
+      # A payment queued in its last moments is still safe: execute raises
+      # PaymentExpiredError before sending, and the job expires it.
       next :not_executable unless status == "pending" && expires_at > Time.current
       next :already_active if order.bkash_payments.where(status: ACTIVE).where.not(id:).exists?
 
@@ -193,13 +225,13 @@ class BkashPayment < ApplicationRecord
       # Record the outcome first, on its own. A failing fulfilment can't undo it.
       fulfil! if transition!("succeeded", trx_id: result.trx_id)
     in { status: :failed, final_check_at: Time => at }
-      if transition!("failed", reason: result.reason.to_s, final_check_at: at)
+      if transition!("failed", reason: result.reason.to_s, gateway_code: result.gateway_code, final_check_at: at)
         FinalCheckBkashPaymentJob.set(wait_until: at).perform_later(id)
       end
     in { status: :failed }
-      transition!("failed", reason: result.reason.to_s)
+      transition!("failed", reason: result.reason.to_s, gateway_code: result.gateway_code)
     in { status: :unknown, recheck_at: }
-      if transition!("ambiguous", reason: result.reason.to_s, recheck_at:)
+      if transition!("ambiguous", reason: result.reason.to_s, gateway_code: result.gateway_code, recheck_at:)
         VerifyBkashPaymentJob.set(wait_until: recheck_at).perform_later(id)
       end
     else
@@ -316,10 +348,37 @@ end
 
 - **Never mark a payment paid because of callback parameters.** Only a `succeeded` result counts.
 - **Execute at most one payment per payable.** A second approved payment simply expires unexecuted.
-- **Record success before you fulfil.** Run a sweeper that calls `fulfil!` on `succeeded` rows whose `fulfilled_at` is still empty, and alert when `fulfilment_attempts` keeps rising.
+- **Record success before you fulfil.** If fulfilment fails, the payment stays `succeeded` with `fulfilled_at` empty, and the sweeper retries it. Alert once `fulfilment_attempts` reaches 3, or when a payment has stayed unfulfilled for longer than a few minutes.
+- **Run a sweeper from cron** (ADR-0010). Every state change is conditional, so it's safe to run alongside the jobs and alongside itself. It recovers rows a lost job or a crash left behind:
+  - `creating` for longer than twice the maximum request duration → `create_failed`;
+  - `execute_queued` with no job running → enqueue the execute job again;
+  - `execute_queued` past expiry → `expired`. An `execute_queued` payment is active, so a lost job would otherwise block the order;
+  - `executing` past the maximum request duration plus a margin, or `ambiguous` past its `recheck_at` → enqueue the verify job;
+  - `failed` past its `final_check_at`, with `final_check_abandoned_at` empty → enqueue the final-check job;
+  - `succeeded` with `fulfilled_at` still empty → call `fulfil!`. This is the only retry path for fulfilment;
+  - `pending` past expiry → `expired` (tidying up only).
 - **Commit the `execute` block outside any database transaction.** The Rails helper checks this; in plain Ruby it's up to you.
 - **Keep old credentials until the payments created with them have settled.** Rotating `app_key` or `username` changes the credential fingerprint, and payments created before the rotation can't be checked with the new client. Rotating `password` or `app_secret` doesn't change it.
 - **Use a token store that doesn't evict entries early.** A Redis configured with `allkeys-lru` can drop token-budget or lock entries under memory pressure. That could break bKash's limit of two token calls an hour and lock the merchant out for an hour.
+- **Keep callback secrets out of your logs.** The Rails helper does this for you (ADR-0011). Without it, add the filters yourself, or Rails logs the callback's `signature` and the redirect URL's `hash`:
+  ```ruby
+  # config/initializers/filter_parameter_logging.rb
+  # Anchored, so it hides exactly `signature` and not e.g. `user_signature_url`.
+  Rails.application.config.filter_parameters += [/\Asignature\z/i]
+  Rails.application.config.filter_redirect += %w[sandbox.payment.bkash.com payment.bkash.com]
+  ```
+
+## Alerts
+
+The gem reports what it does through events (ADR-0011): `ActiveSupport::Notifications` with the Rails helper, or the `instrumenter:` you pass to the client in plain Ruby. Alert on:
+- **`match_check_failed`:** bKash reports a payment completed, but the amount, currency or reference differs.
+- **`api_version_mismatch`:** bKash answered in another API version's format, so the configuration needs a human.
+- **`token_budget_exhausted` and `token_store_unavailable`:** payments are about to fail.
+- **Payments that stay `ambiguous`** for longer than N minutes.
+- **The Rails helper's events**, or your own alerts if you wrote the jobs yourself as above (`LateCompletionAlert`, `FinalCheckAlert`, the fulfilment error report):
+  - `late_completion` (see Refunds);
+  - `fulfilment_failed`, once `fulfilment_attempts` reaches 3;
+  - `final_check_abandoned`: the final check stayed unknown, so a person must check the payment by hand.
 
 ## Refunds
 
