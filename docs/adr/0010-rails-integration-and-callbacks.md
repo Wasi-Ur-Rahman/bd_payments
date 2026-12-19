@@ -9,6 +9,7 @@ Amended 2026-12-02 (PR #5 review): success is committed before fulfilment. Fulfi
 Amended 2026-12-02 (PR #5 review): `FinalCheckJob` caps its retries while the result stays unknown, gives up loudly, and resolves a late completion (ADR-0014).
 Amended 2026-12-02 (PR #5 review): `ExecuteJob` handles `PaymentExpiredError` with the conditional `execute_queued → expired` update.
 Amended 2026-12-02 (PR #5 review): `queue_execute!` returns an outcome (`:queued`, `:already_queued`, `:already_active`, `:not_executable`) instead of raising.
+Amended 2026-12-19 (#64, README audit): an `unknown` final check also moves `final_check_at` an hour later, so `SweepJob` re-enqueues `FinalCheckJob` only when the hourly job was lost.
 
 The money-critical rules (ADR-0001 to ADR-0003) are enforced in one state machine. That state machine ships in the gem, so safety fixes reach every app when it upgrades.
 
@@ -123,7 +124,8 @@ All jobs load the record with `bd_payments_find` and do their work inside `bd_pa
     - if no other payment for the payable is active, it's promoted to `succeeded` under the payable lock and the constraint, and then fulfilled (see Fulfilment);
     - otherwise, `late_completion` is emitted with the refund details, for a manual refund.
   - **`failed`** → `final_check_at` is cleared: the check is done and the payment was never paid.
-  - **`unknown`** → `final_check_attempts` goes up by one, and the job re-enqueues itself an hour later.
+  - **`unknown`** → in one conditional update, `final_check_attempts` goes up by one and `final_check_at` moves to an hour later. The job then re-enqueues itself for that time.
+    - `final_check_at` moves for the same reason `recheck_at` is saved for `VerifyJob`: `SweepJob` treats a row as overdue only when its scheduled job was lost. A fixed `final_check_at` would stay overdue, and every sweep would send another Query.
     - A Query after expiry is undocumented (U16) and might never get an answer, so the retries are capped (default 24).
     - At the cap, the job sets `final_check_abandoned_at` and emits `final_check_abandoned.bd_payments`, so a person checks the payment by hand.
     - The count lives on the record, not in the job system, so `SweepJob` can't restart the retries.
