@@ -35,19 +35,37 @@ class BkashCheckoutsController < ApplicationController
     begin
       created = BKASH.create(reference:, amount: order.total, currency: "BDT",
                              callback_url: bkash_callback_url(reference:), payer_reference: order.id.to_s)
-    rescue BdPayments::Error, ArgumentError => e
-      # Never leave a row "creating". Conditional, like every state change.
-      BkashPayment.where(id: row.id, status: "creating").update_all(status: "create_failed")
-      raise if e.is_a?(ArgumentError)        # a programmer error: let it surface
-      return redirect_to(order_path(order), alert: "bKash is unavailable right now. Please try again.")
+    rescue ArgumentError
+      mark_create_failed!(row)
+      raise # a programmer error: let it surface
+    rescue BdPayments::Error
+      mark_create_failed!(row)
+      return redirect_to(order_path(order), alert: t(".unavailable"))
     end
 
     # Conditional: a sweeper may already have marked a slow row create_failed.
-    won = BkashPayment.where(id: row.id, status: "creating")
-                      .update_all(**created.payment.to_h, status: "pending")
-    return redirect_to(order_path(order), alert: "That took too long. Please try again.") unless won == 1
+    # The columns are named one by one: a field added to BdPayments::Payment in
+    # a later release must not turn into an unknown-column error here.
+    # reference, amount and currency were stored above, and Create checked that
+    # bKash echoed them back unchanged (ADR-0004).
+    payment = created.payment
+    won = BkashPayment.where(id: row.id, status: "creating").update_all(
+      status: "pending",
+      gateway: payment.gateway, api_version: payment.api_version, environment: payment.environment,
+      credential_fingerprint: payment.credential_fingerprint,
+      payment_id: payment.payment_id, expires_at: payment.expires_at
+    )
+    return redirect_to(order_path(order), alert: t(".too_slow")) unless won == 1
 
     redirect_to created.redirect_url, allow_other_host: true
+  end
+
+  private
+
+  # Never leave a row "creating". Conditional, like every state change: a
+  # sweeper may already have moved it.
+  def mark_create_failed!(row)
+    BkashPayment.where(id: row.id, status: "creating").update_all(status: "create_failed")
   end
 end
 ```
@@ -80,15 +98,30 @@ class BkashCallbacksController < ApplicationController
       in :already_queued   # a refresh or a repeated callback
         redirect_to processing_order_path(row.order)
       in :already_active   # another payment for this order is being executed or has succeeded
-        redirect_to order_path(row.order), notice: "This order is already being paid."
+        redirect_to order_path(row.order), notice: t(".already_being_paid")
       in :not_executable   # failed, expired, or too late to execute
-        redirect_to order_path(row.order), notice: "Payment not completed. You can try again."
+        redirect_to order_path(row.order), notice: t(".not_completed")
       end
     else
-      redirect_to order_path(row.order), notice: "Payment not completed. You can try again."
+      redirect_to order_path(row.order), notice: t(".not_completed")
     end
   end
 end
+```
+
+**Messages** come from your locale files, under Rails' lazy keys (`t(".unavailable")` in `BkashCheckoutsController#create` reads `bkash_checkouts.create.unavailable`). The multi-tenant controllers below use the same keys. Developer-facing exception messages and logs stay in English.
+
+```yaml
+# config/locales/bd_payments.en.yml
+en:
+  bkash_checkouts:
+    create:
+      unavailable: "bKash is unavailable right now. Please try again."
+      too_slow: "That took too long. Please try again."
+  bkash_callbacks:
+    show:
+      already_being_paid: "This order is already being paid."
+      not_completed: "Payment not completed. You can try again."
 ```
 
 **The processing page** polls a status action that reads only your database and never calls bKash, so polling customers can't cause a storm of Query and token requests (ADR-0010).
