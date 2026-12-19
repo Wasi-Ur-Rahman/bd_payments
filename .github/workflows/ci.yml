@@ -1,4 +1,5 @@
 # Runs the specs and standardrb on every supported Ruby (ADR-0013).
+# ruby-head runs separately, on a schedule: see ruby-head.yml.
 name: CI
 
 on:
@@ -10,28 +11,25 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch or PR makes the older run pointless.
+# A newer push to the same PR makes the older run pointless, so it's
+# cancelled. Runs on main are never cancelled: every commit there keeps a
+# complete result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     name: Ruby ${{ matrix.ruby }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # ruby-head may break for reasons that aren't ours; it warns, never blocks.
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       # One Ruby failing shouldn't hide whether the others pass.
       fail-fast: false
       matrix:
-        # Every supported CRuby (ADR-0013, "Supported versions").
+        # Every supported CRuby (ADR-0013, "Supported versions"). Quoted so
+        # YAML never reads a version such as 4.0 as the number 4.
         ruby: ["3.3", "3.4", "4.0"]
-        experimental: [false]
-        include:
-          - ruby: head
-            experimental: true
     env:
       # Install exactly what Gemfile.lock says; never resolve versions in CI.
       BUNDLE_FROZEN: "true"
