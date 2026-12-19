@@ -93,8 +93,13 @@ Plain-Ruby core; Rails integration is optional and lives behind a Railtie.
 - standardrb for style.
 
 ## Testing
-- RSpec. WebMock blocks real HTTP. VCR (or recorded fixtures) for gateway
-  responses, with `filter_sensitive_data` for every secret.
+- RSpec. WebMock blocks real HTTP in every spec. Gateway responses come
+  from hand-written fixtures built from the documented field lists, later
+  joined by redacted sandbox recordings from `script/fixturize`
+  (docs/adr/0012).
+- VCR belongs to the opt-in live suite only. Cassettes are recorded only
+  with `RECORD=1`, using `filter_sensitive_data` for every secret and a
+  `before_record` redactor for tokens obtained at runtime.
 - Every adapter must pass the shared contract suite:
   `it_behaves_like "a payment gateway adapter"`.
 - Live sandbox tests exist but run only when `BD_PAYMENTS_LIVE=1` and
