@@ -1,0 +1,48 @@
+# Runs the specs and standardrb on every supported Ruby (ADR-0013).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege (ADR-0013): the token can only read the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Ruby ${{ matrix.ruby }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # ruby-head may break for reasons that aren't ours; it warns, never blocks.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      # One Ruby failing shouldn't hide whether the others pass.
+      fail-fast: false
+      matrix:
+        # Every supported CRuby (ADR-0013, "Supported versions").
+        ruby: ["3.3", "3.4", "4.0"]
+        experimental: [false]
+        include:
+          - ruby: head
+            experimental: true
+    env:
+      # Install exactly what Gemfile.lock says; never resolve versions in CI.
+      BUNDLE_FROZEN: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No job pushes, so the token isn't left in .git/config.
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Specs and standardrb
+        run: bundle exec rake
