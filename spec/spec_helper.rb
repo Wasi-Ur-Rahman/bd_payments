@@ -13,7 +13,12 @@ RSpec.configure do |config|
   config.example_status_persistence_file_path = ".rspec_status"
   config.disable_monkey_patching!
   config.expect_with(:rspec) { |c| c.syntax = :expect }
-  config.filter_run_when_matching :focus
+  # Focus tags help locally. On CI (which sets CI=true) a focus tag committed
+  # by mistake would make a green build that skipped nearly everything, so CI
+  # always runs the whole suite.
+  config.filter_run_when_matching :focus unless ENV["CI"]
+  # A run that loads no examples, say after a broken require, must not pass.
+  config.fail_if_no_examples = true
   config.order = :random
   Kernel.srand config.seed
 end
