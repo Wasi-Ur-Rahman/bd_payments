@@ -10,6 +10,7 @@ Amended 2026-12-02 (PR #5 review): `FinalCheckJob` caps its retries while the re
 Amended 2026-12-02 (PR #5 review): `ExecuteJob` handles `PaymentExpiredError` with the conditional `execute_queued → expired` update.
 Amended 2026-12-02 (PR #5 review): `queue_execute!` returns an outcome (`:queued`, `:already_queued`, `:already_active`, `:not_executable`) instead of raising.
 Amended 2026-12-19 (#64, README audit): an `unknown` final check also moves `final_check_at` an hour later, so `SweepJob` re-enqueues `FinalCheckJob` only when the hourly job was lost.
+Amended 2026-12-19 (#68, public actions): the generated callback and status controllers declare guest access through a hook and apply Rails' `rate_limit`. The 404/400 split stays, and the reasons are recorded.
 
 The money-critical rules (ADR-0001 to ADR-0003) are enforced in one state machine. That state machine ships in the gem, so safety fixes reach every app when it upgrades.
 
@@ -23,7 +24,7 @@ The callback flow has **one path**. Callback parameters only ever *locate* a pay
 |---|---|
 | `BdPayments::Rails::PaymentRecord`, a model concern: the record states and transitions below, `queue_execute!`, `apply_result!`, `to_bd_payment` | A migration. It has a polymorphic `payable` and every `BdPayments::Payment` field, plus `status`, `reason`, `gateway_code`, `trx_id`, `recheck_at`, `final_check_at`, `final_check_attempts`, `final_check_abandoned_at`, `fulfilled_at` and `fulfilment_attempts`. It also has a **global** unique index on `reference`, and the one-active-payment constraint (ADR-0002): a partial index, or a generated column on MySQL. |
 | `BdPayments::Rails::CallbackHandling`, a controller concern | A model that includes the concern and defines two methods:<br>• `bd_payments_client`: single merchant, the constant; multi-tenant, `shop.bkash_client`;<br>• `bd_payments_fulfil!`: idempotent, and database writes only. |
-| `ExecuteJob`, `VerifyJob`, `FinalCheckJob`, `SweepJob` | A callback controller, with the host's own redirects and views, and its routes |
+| `ExecuteJob`, `VerifyJob`, `FinalCheckJob`, `SweepJob` | A callback controller and a status controller, with the host's own redirects and views, and their routes (see Guest access and rate limits) |
 | The transaction check (ADR-0009) | Tenant hooks `bd_payments_find(id)` and `bd_payments_around(record)`. Their defaults are `find` and `yield`. `--acts-as-tenant=shop` generates `without_tenant` and `with_tenant` versions. |
 
 ## Record states and transitions
@@ -99,6 +100,8 @@ There is no other path.
 ## Processing page and status action
 
 - **The page polls a JSON status action that reads only the database.** It never calls bKash, because polling customers would otherwise cause a storm of Query and token requests.
+- **The status action has its own generated controller,** apart from the callback. On Rails 7.2, `rate_limit` has no `name:`, so two limits in one controller would share one counter.
+- **The page polls every 3 seconds.** On a 429 it doubles the wait, up to 30 seconds, and keeps showing "processing". A customer who hits the limit sees the result later, never an error.
 - **The response holds only a coarse state:** processing, succeeded, couldn't complete, or not completed.
 - **The page shows "couldn't complete"** once the record is `expired`, `create_failed` or `failed`. After a few minutes as `ambiguous`, it says "still confirming; we'll email you".
 - **Authorization:**
@@ -107,6 +110,45 @@ There is no other path.
   - A comment in the generated controller shows how to switch to a `current_user` check instead.
   - "Not found" and "not yours" both return **404**.
 - **References can't be guessed or enumerated.** `generate_reference` uses at least 128 bits from `SecureRandom` (ADR-0002).
+
+## Guest access and rate limits
+
+The callback and the status action are public by necessity: the customer may come back from bKash with an expired session, or check out as a guest. Both generated controllers say so in code, and both limit requests.
+
+### Guest access
+
+- **Each generated controller declares guest access through a hook,** `before_action :bd_payments_authorize_guest`. The method is defined in the same controller, so the host wires it to its own authorization layer instead of switching that layer off.
+- **The method is empty by default,** which suits an app without an authorization library. An app that enforces authorization on every action still fails loudly until the hook is wired: CanCanCan's `check_authorization` and Pundit's `verify_authorized` raise for an action that never authorized.
+- **The template's comments show both libraries.** The callback uses the action name `bd_payments_callback`, and the status action uses `bd_payments_status`:
+  - CanCanCan: `authorize! :bd_payments_callback, BkashPayment` in the hook, and `can :bd_payments_callback, BkashPayment` in `Ability`, outside any signed-in-only branch, because the user may be `nil`.
+  - Pundit: `authorize BkashPayment, :bd_payments_callback?` in the hook, and `def bd_payments_callback? = true` in `BkashPaymentPolicy`.
+- **The hook declares access; it doesn't check ownership.** The callback trusts nothing it's sent. The status action keeps its session check (above).
+- **Authentication is a different matter.** If `ApplicationController` requires sign-in, the template's comment says to add `skip_before_action :authenticate_user!` for these actions. They have no user by design.
+
+### Rate limits
+
+- **Rails' `rate_limit`, per IP, checked before anything else.** The Rails layer supports Rails 7.2 and later (ADR-0013), and `rate_limit` arrived in 7.2, so every supported Rails has it. An app on older Rails uses the core gem and its own controller; the README points it at Rack::Attack. The gem adds no fallback and no dependency.
+- **The limits are numbers in the generated controllers,** so the host edits them in place. They're starting points, not tuned values:
+
+  | Action | Default | Reasoning | When it's hit |
+  |---|---|---|---|
+  | Callback | 60 a minute per IP | A customer hits the callback once per payment, a few times with refreshes and the back button. Mobile carriers often put many customers behind one IP, and on a shared callback host one counter covers every tenant, so the limit is far above one customer's use. It still stops one IP hammering the action. | A short "too many requests, wait a minute and refresh" page with status 429. The approved payment stays executable until it expires, so the refresh works. |
+  | Status | 120 a minute per IP | Polling every 3 seconds is 20 a minute per open page, so 120 leaves room for six customers waiting behind one IP at once. | A bare 429. The page backs off (above). |
+
+- **The response on a limit is set explicitly** with `with:`, because the default differs: Rails 7.2 and 8.0 answer `head :too_many_requests`, and Rails 8.1 raises `ActionController::TooManyRequests`. `by:` and `with:` are lambdas, because Rails 7.2 doesn't accept method names for them.
+- **The limit fails open.** `rate_limit` counts in `Rails.cache` by default. A `NullStore`, or a Redis outage that the cache store swallows, means no limit, never a refused payment. A memory store counts per process.
+- **Behind a proxy or CDN,** `request.remote_ip` is the customer's only if `config.action_dispatch.trusted_proxies` covers the proxy. Otherwise every customer shares the proxy's counter. The template's comment says so.
+- **The limit isn't the security boundary.** It caps load from one IP. What stops guessing is the reference's entropy (next section).
+
+### 404 and 400 stay distinct
+
+- **The callback returns 404 for an unknown reference and 400 for a missing or mismatched payment ID** (Callback flow, steps 2 and 3).
+- **The 400 tells a caller that the reference exists. That's acceptable,** because finding a reference is the hard part:
+  - a reference from `generate_reference` has 22 random alphanumeric characters, about 131 bits (ADR-0002);
+  - with a billion live payments and a billion guesses a second, the first hit takes about 2^131 / (2^30 × 2^30) = 2^71 seconds on average, which is tens of trillions of years;
+  - so a 400 reveals a reference's existence only to someone who already has the reference.
+- **The split helps the host,** because a wrong or other-tenant URL (404) and a swapped payment ID (400) look different in logs.
+- **This holds only for unguessable references.** The gem accepts any reference the host passes (ADR-0002). A host that uses something guessable, such as order numbers, turns the 400 into a way to list its payments. The README tells hosts to use `generate_reference` or another value with at least 128 bits from `SecureRandom`.
 
 ## Jobs
 
@@ -148,6 +190,11 @@ All jobs load the record with `bd_payments_find` and do their work inside `bd_pa
 - **Looking the record up by payment ID from the query string.** Rejected: the tenant has to be inferred, and a swapped payment ID isn't caught.
 - **A processing page that calls `verify`.** Rejected: Query and token storms.
 - **A `trust_callback:` option.** Rejected: the payment-correctness rules forbid it.
+- **`skip_authorization_check` (CanCanCan) or `skip_after_action :verify_authorized` (Pundit) in the template.** Rejected: it switches the host's authorization off for the whole controller without saying why, and an action added to it later would go unchecked too.
+- **The rate limit and guest hook registered inside the gem's concern, with limits in gem config.** Rejected: the host owns these controllers. Lines in generated code are visible and editable, and their order (limit, then hook, then action) is plain to read.
+- **Rack::Attack.** Rejected: a dependency and middleware set up outside the controller, where every supported Rails has `rate_limit`.
+- **Limiting the callback per reference instead of per IP.** Rejected: an attacker sending random references gets a fresh counter, and a fresh cache entry, for each one.
+- **One 404 for both an unknown reference and a mismatched payment ID.** Rejected: with about 131 bits per reference it gains no security, and it hides a useful debugging signal.
 - **Fulfilment in the same transaction as success** (this ADR's first version). Rejected: a failing host hook would roll back the success too, so the payment's true outcome would never be recorded.
 
 Depends on: U11, U12, U20, U28, ADR-0001, 0002, 0003, 0006, 0007, 0009.
