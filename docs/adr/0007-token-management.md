@@ -7,6 +7,8 @@ date: 2026-12-02
 
 Amended 2026-12-02 (PR #5 review): the entry's cache key is used as the AES-GCM associated data.
 
+Amended 2026-12-19 (#67, `app_secret` rotation): every process switches to a new `app_secret` at once. See "Rotating `app_secret`".
+
 bKash limits Grant and Refresh to two calls an hour. Going over blocks refresh calls, or the whole app, for an hour. The docs disagree about which, and about whether the limit is shared between the two calls (C4, U5). Several Puma workers, Sidekiq processes or hosts fetching tokens independently could exhaust the limit within minutes and stop all payments for that merchant.
 
 So, for each **credential set**:
@@ -73,6 +75,21 @@ So, for each **credential set**:
 - A tampered or unreadable entry is treated as missing.
 - Lock and budget entries aren't secret and are stored in plain text.
 
+## Rotating `app_secret`
+
+The encryption key comes from `app_secret`. A process with the new secret can't read an entry written with the old one, and the other way round. It treats the entry as missing, and Grants.
+
+- **If old and new processes overlap,** each overwrites the other's entry and Grants again. The budget stops this after two calls, but then:
+  - every process raises `TokenRateLimitedError` until the oldest call is an hour old;
+  - a Grant may invalidate the `id_token` the other side is still using (U36). An Execute sent with it ends `unknown`, and the settling window resolves it.
+  - No money moves wrongly, but that merchant can't take payments for up to an hour.
+- **So every process switches at once.** No process uses the old `app_secret` after any process has used the new one.
+  - **Secrets from the environment or a credentials file:** a full restart. Stop every process that uses the credential set (web, jobs, cron) before starting any with the new secret. A rolling or preboot deploy overlaps them.
+  - **Per-tenant secrets read from the database whenever a client is built:** updating the row is enough, as long as the app doesn't keep clients across requests. A request already in flight finishes with the old secret. At worst that's the overlap above, for one call.
+- **The switch costs one Grant,** like a cold start: the first process finds the old entry unreadable and Grants. That fits in the budget.
+- **Rotation is usually an emergency.** bKash advises rotating credentials immediately if a token or secret is exposed ([Token Managment › Security considerations](https://developer.bka.sh/docs/token-managment-v2)). Old processes should stop then anyway, since they hold the exposed secret.
+- **How bKash rotates `app_secret` isn't documented** (U37). We don't know whether the old secret keeps working for a while, or whether tokens issued under it stay valid. If either stops at once, old processes fail whatever the gem does, and a full restart is the only clean rotation.
+
 ## Store defaults
 
 - **Plain Ruby:** an in-memory store, with a warning. Each process gets its own budget, so several processes together can exceed the limit.
@@ -104,6 +121,16 @@ Hosts can then alert *before* payments fail, for example on "budget remaining is
 - **A shared store and a lock, but no budget**, as both community v2 libraries do. Rejected: it doesn't stop repeated failures (Refresh fails, Grant fails, and the next request Grants again).
 - **Trusting `write` without reading the lock back.** Rejected: a store outage would let every process Grant at once.
 - **Plain-text tokens in the store.** Rejected: anyone who can read the cache gets API access.
+- **For `app_secret` rotation: a key ID stored with each entry, and both secrets accepted during a rotation window** (say `previous_app_secret:`). New processes could read the old entry and skip the Grant. Rejected for v0.1:
+  - it adds a credential field;
+  - the host has to open and close the window in two deploys;
+  - the code path runs only during rotation, which is rare and usually an emergency;
+  - it helps only if the old secret and its tokens keep working after rotation, which is U37.
+  - Revisit if hosts need rotation without a restart and U37 says the old secret overlaps.
+- **For `app_secret` rotation: a separate token-encryption key** that doesn't change with `app_secret`. Rejected:
+  - every plain-Ruby host has to manage one more secret, and rotating that key brings back the same problem;
+  - in a multi-tenant app, one key would protect every tenant's tokens, where today each tenant's `app_secret` protects only its own;
+  - an old process can still take the lock and Refresh with a revoked secret (U37), which spends the budget.
 - **Refreshing and retrying after a 401.** Rejected: ADR-0001 forbids retrying state-changing calls, and U9 means we don't know the code for an expired token.
 
 ## Risks
@@ -111,4 +138,4 @@ Hosts can then alert *before* payments fail, for example on "budget remaining is
 - **An hour with no tokens.** Under the strict reading, a failed Refresh plus a failed Grant means up to an hour without tokens for that merchant. Going over the limit could cost the same hour anyway, and less predictably.
 - **The in-memory default** is unsafe for multi-process deployments. That's documented and warned about, but not enforced.
 
-Depends on: C4/U5, U6, U7/C3, U9, U36, E8.
+Depends on: C4/U5, U6, U7/C3, U9, U36, U37, E8.
