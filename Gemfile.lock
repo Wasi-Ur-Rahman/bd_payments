@@ -2,7 +2,8 @@ PATH
   remote: .
   specs:
     bd_payments (0.1.0.dev)
-      faraday (>= 2.0, < 3)
+      bigdecimal (>= 3.1, < 5)
+      faraday (>= 2.10, < 3)
       zeitwerk (~> 2.6)
 
 GEM

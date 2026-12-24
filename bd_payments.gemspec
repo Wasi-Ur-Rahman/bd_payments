@@ -47,8 +47,9 @@ Gem::Specification.new do |spec|
   ).select { |file| File.file?(File.join(__dir__, file)) }.sort
   spec.require_paths = ["lib"]
 
-  # Exactly two runtime dependencies (ADR-0013). Development tools go in the
+  # Exactly three runtime dependencies (ADR-0013). Development tools go in the
   # Gemfile.
-  spec.add_dependency "faraday", ">= 2.0", "< 3"
+  spec.add_dependency "bigdecimal", ">= 3.1", "< 5"
+  spec.add_dependency "faraday", ">= 2.10", "< 3"
   spec.add_dependency "zeitwerk", "~> 2.6"
 end

@@ -13,5 +13,7 @@ that makes money handling more cautious is marked **[money: stricter]**
 ### Added
 
 - `BdPayments::Error`, the root of every error the gem raises.
+- Runtime dependencies: `bigdecimal` (`>= 3.1, < 5`), `faraday` (`>= 2.10, < 3`) and
+  `zeitwerk` (`~> 2.6`).
 
 [Unreleased]: https://github.com/Wasi-Ur-Rahman/bd_payments/commits/main

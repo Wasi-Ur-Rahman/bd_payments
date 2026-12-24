@@ -111,7 +111,7 @@ Rails' own request log would otherwise record callback secrets and the redirect 
 
 - **A deny-list (mask known secret keys, pass the rest).** Rejected: you'd see more when debugging, but a new or renamed secret field would leak.
 - **Full bodies at debug level.** Rejected: tokens and wallet numbers would end up in log aggregators.
-- **A hard dependency on ActiveSupport::Notifications.** Rejected: CLAUDE.md allows Faraday as the only runtime dependency.
+- **A hard dependency on ActiveSupport::Notifications.** Rejected: it isn't one of the runtime dependencies ADR-0013 allows.
 - **Keeping Faraday exceptions as `cause`.** Rejected: headers can reach error trackers.
 - **GlobalID job arguments.** Rejected: they break acts_as_tenant's `require_tenant`, as above.
 - **A plain `:signature` or `:hash` in `filter_parameters`.** Rejected: substring matching hides unrelated host parameters.
