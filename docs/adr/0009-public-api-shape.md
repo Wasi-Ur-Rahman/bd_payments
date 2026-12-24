@@ -7,6 +7,7 @@ date: 2026-12-02
 
 Amended 2026-12-02 (PR #5 review): the near-expiry guard raises `BdPayments::PaymentExpiredError`, not `ArgumentError`.
 Amended 2026-12-19 (#69, migration): the client exposes `gateway`, `api_version`, `environment` and `credential_fingerprint`, so a host can store them before Create (ADR-0010).
+Amended 2026-12-24 (#70, numbers): every number now has its reason, its constant and whether hosts can change it. See Numbers.
 
 The API has to serve single-merchant and multi-tenant apps alike, with no global configuration (CLAUDE.md). It also has to make the safety rules of ADR-0001 to ADR-0008 hard to skip. So:
 - clients are immutable and cheap to build, and token state lives in a process-wide registry;
@@ -100,6 +101,16 @@ The README also states three rules:
 - commit the execute block outside any transaction;
 - keep old credentials until the payments created with them have settled (ADR-0008);
 - avoid token stores that evict entries early.
+
+## Numbers
+
+| Number | Constant or setting | Why this value | Host can change it? |
+|---|---|---|---|
+| Open timeout: 5 s | `DEFAULT_TIMEOUTS` | Connecting normally takes well under a second. 5 s leaves time for a lost packet or two to be re-sent, and still fails quickly when bKash is unreachable. | Yes, per client: `timeouts:` |
+| Write timeout: 5 s | `DEFAULT_TIMEOUTS` | Request bodies are tiny, so a write that takes longer means a broken connection. | Yes, per client: `timeouts:` |
+| Read timeout: 35 s | `DEFAULT_TIMEOUTS` | bKash's own timeout is 30 s. Waiting 5 s longer lets its answer arrive, where a shorter wait would turn that answer into an ambiguous outcome. | Yes, per client: `timeouts:` |
+| Token registry: 1,000 credential sets | `DEFAULT_TOKEN_REGISTRY_CAPACITY` | An entry is two short strings, a few KB at most, so a full registry is a few MB per process. Beyond that, an evicted set costs one read from the store, not a Grant. | Yes, per process: `BdPayments.token_registry_capacity` |
+| Callback values: at most 255 characters | `CALLBACK_VALUE_MAX_LENGTH` | The longest string a default Rails column holds on MySQL, so a real payment ID, which the host has stored, always fits. Anything longer is hostile or broken. | No |
 
 ## Considered options
 

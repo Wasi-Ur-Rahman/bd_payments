@@ -8,6 +8,7 @@ date: 2026-12-02
 Amended 2026-12-02 (PR #5 review): the entry's cache key is used as the AES-GCM associated data.
 
 Amended 2026-12-19 (#67, `app_secret` rotation): every process switches to a new `app_secret` at once, and an in-process token is used only with the `app_secret` it was obtained with. See "Rotating `app_secret`". Also corrected: the budget has no spare call between minutes 50 and 60.
+Amended 2026-12-24 (#70, numbers): every number now has its reason, its constant and whether hosts can change it. See Numbers.
 
 bKash limits Grant and Refresh to two calls an hour. Going over blocks refresh calls, or the whole app, for an hour. The docs disagree about which, and about whether the limit is shared between the two calls (C4, U5). Several Puma workers, Sidekiq processes or hosts fetching tokens independently could exhaust the limit within minutes and stop all payments for that merchant.
 
@@ -119,6 +120,18 @@ What the events carry:
 - **Every event:** the gateway, the environment and a credential fingerprint (a prefix of the key's SHA-256). Never tokens, secrets or usernames.
 
 Hosts can then alert *before* payments fail, for example on "budget remaining is 0" or "store unavailable". ADR-0011 sets out the mechanism.
+
+## Numbers
+
+| Number | Constant or setting | Why this value | Host can change it? |
+|---|---|---|---|
+| Lock lifetime: 2 × the maximum request duration (90 s by default) | `LOCK_TTL_REQUESTS = 2` | One lock holder may send two requests: a Refresh, then a Grant if the Refresh fails. The lock has to outlive both. If it does lapse early, the budget still stops a third call. | No. It follows `timeouts:`. |
+| Wait between polls: a random 200–400 ms | `LOCK_POLL_INTERVAL` | A waiting customer sees at most 0.4 s of extra delay once the token arrives, and each waiting process costs the store about 3 reads a second. The random part keeps processes that started waiting together from polling together. | No |
+| Refresh 10 minutes before expiry | `REFRESH_LEAD` | The start of bKash's recommended window (see Lifecycle). | No |
+| `expires_in` capped at 3600 s | `MAX_TOKEN_LIFETIME` | bKash's documented default. A larger value would be undocumented, and trusting it could mean using a dead token. | No |
+| Refresh token used for 29 days | `REFRESH_TOKEN_MAX_AGE` | bKash documents 30 days. One day of margin covers clock differences and our not knowing exactly when the 30 days start (U6). | No |
+| 2 token calls per rolling hour | `TOKEN_CALLS_PER_HOUR` | The strictest reading of bKash's limit (see Budget). | No. Raising it could block the merchant. |
+| 96-bit nonce | None: it's AES-GCM's standard nonce size, and OpenSSL's default | The size GCM is designed around. | No |
 
 ## Considered options
 

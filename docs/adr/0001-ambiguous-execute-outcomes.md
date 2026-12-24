@@ -7,6 +7,7 @@ date: 2026-12-01
 
 Amended 2026-12-02 (PR #5 review): the Rails flow lists `PaymentExpiredError` among the pre-send failures.
 Amended 2026-12-02 (PR #5 review): the final check now covers every executed payment reported `failed`, including Execute declines, not only settled ambiguous ones.
+Amended 2026-12-24 (#70, numbers): every number now has its reason, its constant and whether hosts can change it, and the recheck schedule has values. See Numbers.
 
 bKash's advice: if Execute doesn't answer within 30 s, call Query, and if Query says `Initiated`, create a new payment ([Execute Payment › "Pending payments"](https://developer.bka.sh/docs/execute-payment-4); [Tokenized Without Agreement › Payment Flow](https://developer.bka.sh/docs/tokenized-without-agreement)). The docs don't say whether a timed-out Execute can still complete after that Query (U14). If it can, following the advice charges the customer twice.
 
@@ -81,6 +82,15 @@ Plain-Ruby hosts follow the same order, using the same block. ADR-0010 gives the
 
   That's everything a host needs to schedule the final check itself.
 - **v0.2 may add** ready-made reconciliation helpers, such as a late-completion job. They will be built only on the v0.1 primitives above.
+
+## Numbers
+
+| Number | Constant or setting | Why this value | Host can change it? |
+|---|---|---|---|
+| Settling window: 10 minutes | `SETTLING_WINDOW` | A judgement, not a measurement (U14). It's 20 times bKash's own 30 s timeout, so a request that is merely slow has long finished, and it's short enough that a customer may still be there to try again. The final check catches whatever it misses. | Yes, per client: `settling_window:` |
+| Recheck schedule: every 30 s until 2 minutes after the attempt, every 2 minutes until 15, every 15 minutes until 2 hours, then hourly | `RECHECK_SCHEDULE` | Dense while the customer is watching the processing page, sparse once only a job is waiting. It costs about 8 Queries in the settling window. `recheck_at` never goes past the end of the window, so the window's end is checked on time. | No |
+| Payment expiry: 24 hours after Create | `PAYMENT_LIFETIME` | bKash's documented lifetime. | No: it's bKash's rule |
+| Final-check margin: 1 hour | `FINAL_CHECK_MARGIN` | Room for clock differences and for bKash expiring payments in batches (U16). Nobody is waiting for this check, and an hour is nothing next to the 60-day refund window, so it errs long. | Yes, per client: `final_check_margin:` |
 
 ## Considered options
 

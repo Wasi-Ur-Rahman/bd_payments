@@ -6,6 +6,7 @@ date: 2026-12-02
 # Observability: an allow-list for every payload, a fixed event catalogue, one canary spec
 
 Amended 2026-12-02 (PR #5 review): added the `fulfilment_failed` and `final_check_abandoned` events (ADR-0010).
+Amended 2026-12-24 (#70, numbers): every number now has its reason, its constant and whether hosts can change it. See Numbers.
 
 Hosts need to see what the gem does, and to alert *before* payments fail. CLAUDE.md also forbids logging credentials, tokens or full wallet details. A deny-list fails open: the day bKash adds or renames a secret field, it leaks. So the gem uses an allow-list for every event payload and for `result.raw`, and one canary spec proves that nothing secret escapes by any route.
 
@@ -48,7 +49,7 @@ The README recommends alerting on:
 - `final_check_abandoned`;
 - `token_budget_exhausted`;
 - `token_store_unavailable`;
-- payments that stay `ambiguous` longer than N minutes.
+- payments that stay `ambiguous` longer than 15 minutes (ADR-0010).
 
 ## Allow-list redaction
 
@@ -106,6 +107,13 @@ Rails' own request log would otherwise record callback secrets and the redirect 
 - **Rails layer:** it also drives a callback and a checkout redirect through a dummy app. It captures the request log, which covers the "Started" line, the "Parameters" line and the "Redirected to" line. It also serialises every enqueued gem job's arguments.
 - **The assertion:** no canary appears in full anywhere. Masked forms are allowed.
 - The committed VCR fixtures get the same scan (ADR-0012).
+
+## Numbers
+
+| Number | Constant or setting | Why this value | Host can change it? |
+|---|---|---|---|
+| Fingerprint in events: 12 hex characters | `EVENT_FINGERPRINT_LENGTH` | Short enough to read in a log line. With 1,000 credential sets, the chance that any two look the same is about 2 in a billion. Safety checks always compare the full fingerprint. | No |
+| Masked numbers keep the last 3 characters | `MASK_VISIBLE_CHARACTERS` | Enough for support staff to confirm a number the customer reads out, and too little to identify or contact them. | No |
 
 ## Considered options
 

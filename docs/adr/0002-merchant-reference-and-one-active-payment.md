@@ -5,6 +5,8 @@ date: 2026-12-02
 
 # One merchant reference per payment; at most one active payment per payable
 
+Amended 2026-12-24 (#70, numbers): every number now has its reason, its constant and whether hosts can change it. See Numbers.
+
 The docs don't say whether bKash rejects a reused `merchantInvoiceNumber`, or for how long (U19). We don't depend on it. Instead:
 - every payment gets its own **merchant reference**, never reused;
 - double-charge protection comes from a rule we control: a **payable** has at most one **active payment**.
@@ -63,6 +65,13 @@ The rule works because no money moves until the merchant calls Execute ([Tokeniz
 - If your store can enforce uniqueness over active payments, enforce it there too.
 - Never send Execute for a payment that didn't pass that step.
 - Store a late completion so that the record can't be blocked by the rule.
+
+## Numbers
+
+| Number | Constant or setting | Why this value | Host can change it? |
+|---|---|---|---|
+| 22 random characters | `REFERENCE_RANDOM_LENGTH` | The shortest length that clears 128 bits with 62 possible characters: 22 gives 131 bits, 21 only 125. | No |
+| Prefix: at most 32 characters | `REFERENCE_PREFIX_MAX_LENGTH` | Room for a readable prefix such as a shop's short name, while the whole reference stays within 55 characters. That's far below bKash's 255, and leaves room for gateways with stricter limits. | No. A host that needs more passes its own reference. |
 
 ## Considered options
 
