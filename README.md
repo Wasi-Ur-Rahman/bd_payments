@@ -248,7 +248,7 @@ end
 # Indexes: a global unique index on reference; the one-active-payment index (ADR-0002);
 # [status, fulfilled_at] and [status, final_check_at] for the sweeper.
 # The sweeper measures time in execute_queued and succeeded from updated_at, so the moves
-# into those states set it.
+# into those states set it, and so does a failed fulfilment.
 class BkashPayment < ApplicationRecord
   belongs_to :order
   class LostRace < StandardError; end
@@ -336,7 +336,9 @@ class BkashPayment < ApplicationRecord
       order.mark_paid! if claimed
     end
   rescue => e
-    BkashPayment.update_counters(id, fulfilment_attempts: 1)   # alert when this keeps rising
+    # Alert when the count keeps rising. touch: moves updated_at, so the sweeper waits before
+    # it retries. update_counters doesn't do that by itself.
+    BkashPayment.update_counters(id, fulfilment_attempts: 1, touch: true)
     Rails.error.report(e, handled: true, context: { bkash_payment_id: id })
   end
 

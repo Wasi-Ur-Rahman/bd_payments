@@ -11,7 +11,7 @@ Amended 2026-12-02 (PR #5 review): `ExecuteJob` handles `PaymentExpiredError` wi
 Amended 2026-12-02 (PR #5 review): `queue_execute!` returns an outcome (`:queued`, `:already_queued`, `:already_active`, `:not_executable`) instead of raising.
 Amended 2026-12-19 (#64, README audit): an `unknown` final check also moves `final_check_at` an hour later, so `SweepJob` re-enqueues `FinalCheckJob` only when the hourly job was lost.
 Amended 2026-12-19 (#68, public actions): the generated callback and status controllers declare guest access through a hook and apply Rails' `rate_limit`. The 404/400 split stays, and the reasons are recorded.
-Amended 2026-12-19 (#69, migration): the generated migration is specified column by column, with its indexes (see Migration). The checkout stores the client's fields when it inserts the row. Moves into `execute_queued` and `succeeded` set `updated_at`, which `SweepJob` reads.
+Amended 2026-12-19 (#69, migration): the generated migration is specified column by column, with its indexes (see Migration). The checkout stores the client's fields when it inserts the row. Moves into `execute_queued` and `succeeded`, and failed fulfilment attempts, set `updated_at`, which `SweepJob` reads.
 
 The money-critical rules (ADR-0001 to ADR-0003) are enforced in one state machine. That state machine ships in the gem, so safety fixes reach every app when it upgrades.
 
@@ -64,7 +64,8 @@ The generator copies this template into the host app, so it's written down exact
 
 - `SweepJob` needs to know how long a row has been `execute_queued`, and how long it has been `succeeded` without fulfilment. No other column says when a row entered those states.
 - **So the moves into `execute_queued` and `succeeded` set `updated_at`** in the same conditional update. `update_all` doesn't set it by itself.
-- A host write to the row also moves `updated_at`. That only delays a sweep; it never skips one. A failed fulfilment attempt moving it is useful: the next retry waits another `fulfilment_timeout`.
+- A host write to the row also moves `updated_at`. That only delays a sweep; it never skips one.
+- **A failed fulfilment attempt sets `updated_at` too,** in the same update that raises `fulfilment_attempts`, so the next retry waits another `fulfilment_timeout`. `update_counters` needs `touch: true` for this. Without it, every sweep would retry at once.
 - **Rejected: a `status_changed_at` column.** It would be immune to host writes, but it's one more column that every transition must remember to set, and the delay it prevents is harmless.
 
 ### Indexes
@@ -186,7 +187,7 @@ Recording the payment's true outcome must never depend on host code. A broken fu
    - A concurrent attempt waits on the row lock, then finds the condition no longer holds. Fulfilment therefore never runs twice.
    - If the hook raises, the transaction rolls back and `fulfilled_at` is empty again.
    - The failure is then recorded outside that transaction:
-     - `fulfilment_attempts` goes up by one;
+     - `fulfilment_attempts` goes up by one, and `updated_at` is set, so `SweepJob` waits before the next retry (see Time in a state);
      - `fulfilment_failed.bd_payments` is emitted with the attempt count and the exception's class name. Never its message, which may hold customer data;
      - the exception goes to `Rails.error.report(handled: true)` so error trackers see it.
    - The job itself doesn't fail, so the job system doesn't retry it.
