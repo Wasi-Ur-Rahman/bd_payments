@@ -136,9 +136,13 @@ The callback and the status action are public by necessity: the customer may com
   | Status | 120 a minute per IP | Polling every 3 seconds is 20 a minute per open page, so 120 leaves room for six customers waiting behind one IP at once. | A bare 429. The page backs off (above). |
 
 - **The response on a limit is set explicitly** with `with:`, because the default differs: Rails 7.2 and 8.0 answer `head :too_many_requests`, and Rails 8.1 raises `ActionController::TooManyRequests`. `by:` and `with:` are lambdas, because Rails 7.2 doesn't accept method names for them.
-- **The limit fails open.** `rate_limit` counts in `Rails.cache` by default. A `NullStore`, or a Redis outage that the cache store swallows, means no limit, never a refused payment. A memory store counts per process.
-- **Behind a proxy or CDN,** `request.remote_ip` is the customer's only if `config.action_dispatch.trusted_proxies` covers the proxy. Otherwise every customer shares the proxy's counter. The template's comment says so.
-- **The limit isn't the security boundary.** It caps load from one IP. What stops guessing is the reference's entropy (next section).
+- **The limit fails open.** `rate_limit` counts in `Rails.cache` by default. A `NullStore`, or a Redis outage that the cache store swallows, means no limit, never a refused payment.
+- **Several processes need a shared cache,** such as Redis or Solid Cache. An in-memory store counts separately in each process, so the real limit is the number times the processes. The README lists this as a rule for the host.
+- **Behind a proxy or CDN,** `request.remote_ip` is the customer's only if Rails trusts the proxy. Otherwise every customer behind it shares one counter.
+  - Rails trusts private addresses by default. A CDN, or any proxy with a public IP, must be listed in `config.action_dispatch.trusted_proxies`.
+  - That list replaces the default, so the host adds to `ActionDispatch::RemoteIp::TRUSTED_PROXIES` instead of starting a new one.
+  - The README lists this as a rule, and the template's comment says so.
+- **The limit isn't the security boundary.** It caps load from one IP. What stops guessing is the reference's entropy (next section), and what keeps payments safe is confirming each one with bKash (ADR-0003).
 
 ### 404 and 400 stay distinct
 
