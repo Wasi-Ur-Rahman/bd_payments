@@ -82,6 +82,14 @@ match "/bd_payments/bkash/callback/:reference", to: "bkash_callbacks#show",
 class BkashCallbacksController < ApplicationController
   skip_forgery_protection only: :show   # nothing here trusts the parameters
 
+  # Per IP, before anything else (ADR-0010). Needs the right
+  # client IP and a shared cache: see "Set up the rate limits" in the rules below.
+  rate_limit to: 60, within: 1.minute, only: :show,
+             with: -> { render plain: t(".too_many_requests"), status: :too_many_requests }
+
+  # Public by necessity: the customer may come back with an expired session.
+  before_action :bd_payments_authorize_guest
+
   def show
     row = BkashPayment.find_by(reference: params[:reference])   # global unique index on reference
     return head(:not_found) unless row
@@ -106,8 +114,22 @@ class BkashCallbacksController < ApplicationController
       redirect_to order_path(row.order), notice: t(".not_completed")
     end
   end
+
+  private
+
+  # Tell your authorization layer this action is public, instead of switching it off.
+  # Empty is fine if you have none. CanCanCan (check_authorization):
+  #   authorize! :bd_payments_callback, BkashPayment
+  #   # Ability, outside any signed-in-only branch: can :bd_payments_callback, BkashPayment
+  # Pundit (verify_authorized):
+  #   authorize BkashPayment, :bd_payments_callback?
+  #   # BkashPaymentPolicy: def bd_payments_callback? = true
+  def bd_payments_authorize_guest
+  end
 end
 ```
+
+**`rate_limit` needs Rails 7.2 or later,** as the Rails helper does (ADR-0013). On older Rails, limit these two actions with Rack::Attack or your proxy instead. The limits are starting points; change them to suit your traffic.
 
 **Messages** come from your locale files, under Rails' lazy keys (`t(".unavailable")` in `BkashCheckoutsController#create` reads `bkash_checkouts.create.unavailable`). The multi-tenant controllers below use the same keys. Developer-facing exception messages and logs stay in English.
 
@@ -122,11 +144,14 @@ en:
     show:
       already_being_paid: "This order is already being paid."
       not_completed: "Payment not completed. You can try again."
+      too_many_requests: "Too many requests. Wait a minute, then refresh this page."
 ```
 
 **The processing page** polls a status action that reads only your database and never calls bKash, so polling customers can't cause a storm of Query and token requests (ADR-0010).
 - The action answers with a coarse state only: processing, succeeded, couldn't complete, or not completed.
 - It checks that the current session owns the payable. "Not found" and "not yours" both return 404.
+- It lives in its own controller, with `rate_limit to: 120, within: 1.minute` and the same guest-access hook (`bd_payments_status`). On Rails 7.2 two limits in one controller would share one counter.
+- The page polls every 3 seconds. On a 429 it doubles the wait, up to 30 seconds, and keeps showing "processing".
 
 ### Execute, verify and the final check
 
@@ -348,6 +373,7 @@ end
 # Callback: find the record without a tenant (the reference index is global), then work inside its tenant.
 class BkashCallbacksController < ApplicationController
   skip_forgery_protection only: :show
+  # rate_limit and bd_payments_authorize_guest as in the single-merchant callback above
 
   def show
     row = ActsAsTenant.without_tenant { BkashPayment.find_by(reference: params[:reference]) }
@@ -380,6 +406,11 @@ end
 ## Rules your app must follow
 
 - **Never mark a payment paid because of callback parameters.** Only a `succeeded` result counts.
+- **Use unguessable references.** Use `BdPayments.generate_reference`, or another value with at least 128 bits from `SecureRandom`. The reference is in the callback URL, and a guessable one, such as an order number, lets anyone find out which payments exist (ADR-0010).
+- **Set up the rate limits.** They count requests per IP in `Rails.cache`, so two settings must be right (ADR-0010):
+  - **The client IP.** Behind a CDN, or any proxy with a public IP, list its addresses in `config.action_dispatch.trusted_proxies`. Otherwise many customers look like one IP and share one limit. Rails already trusts proxies on private IPs, but your list replaces that default, so add yours to it: `ActionDispatch::RemoteIp::TRUSTED_PROXIES + [IPAddr.new("203.0.113.0/24")]`.
+  - **A shared cache.** With more than one process, `Rails.cache` must be a shared store such as Redis or Solid Cache. An in-memory store counts separately in each process, so the real limit is higher. If the cache is down, requests are let through, so a cache outage never blocks a payment callback.
+  - The limits only control load. Payments are kept safe by unguessable references and by confirming each payment with bKash.
 - **Execute at most one payment per payable.** A second approved payment simply expires unexecuted.
 - **Record success before you fulfil.** If fulfilment fails, the payment stays `succeeded` with `fulfilled_at` empty, and the sweeper retries it. Alert once `fulfilment_attempts` reaches 3, or when a payment has stayed unfulfilled for longer than a few minutes.
 - **Run a sweeper from cron** (ADR-0010). Every state change is conditional, so it's safe to run alongside the jobs and alongside itself. It recovers rows a lost job or a crash left behind:
