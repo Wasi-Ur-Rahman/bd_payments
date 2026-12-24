@@ -7,7 +7,7 @@ date: 2026-12-02
 
 Amended 2026-12-02 (PR #5 review): the entry's cache key is used as the AES-GCM associated data.
 
-Amended 2026-12-19 (#67, `app_secret` rotation): every process switches to a new `app_secret` at once. See "Rotating `app_secret`".
+Amended 2026-12-19 (#67, `app_secret` rotation): every process switches to a new `app_secret` at once, and an in-process token is used only with the `app_secret` it was obtained with. See "Rotating `app_secret`". Also corrected: the budget has no spare call between minutes 50 and 60.
 
 bKash limits Grant and Refresh to two calls an hour. Going over blocks refresh calls, or the whole app, for an hour. The docs disagree about which, and about whether the limit is shared between the two calls (C4, U5). Several Puma workers, Sidekiq processes or hosts fetching tokens independently could exhaust the limit within minutes and stop all payments for that merchant.
 
@@ -31,6 +31,7 @@ So, for each **credential set**:
 ## Two-level cache
 
 - **In-process.** Each process keeps a decrypted copy of the token in memory and uses it without touching the store until the refresh point.
+  - The copy remembers which encryption key it belongs to (see Encryption at rest). A client whose `app_secret` gives a different key ignores the copy and reads the store.
 - **Shared store.** The store is needed only to:
   - read a token another process refreshed;
   - take the lock;
@@ -64,7 +65,7 @@ So, for each **credential set**:
 - **Recorded first.** Each attempt is recorded under the lock **before** the request is sent, so a crash right after sending can't make us undercount. Failed calls count.
 - **Fallback.** A failed Refresh falls back to Grant only if budget remains.
 - **When it's spent.** The next call raises `TokenRateLimitedError`, with `retry_after` set to the oldest recorded call plus one hour. A third call is never sent.
-- **Normal operation.** One Refresh an hour, which leaves one spare call for a recovery Grant.
+- **Normal operation.** One Refresh every 50 minutes. That leaves one spare call for a recovery Grant, except in the 10 minutes after each Refresh: the call before it is then still less than an hour old, so both calls are spent.
 
 ## Encryption at rest
 
@@ -85,8 +86,12 @@ The encryption key comes from `app_secret`. A process with the new secret can't 
   - No money moves wrongly, but that merchant can't take payments for up to an hour.
 - **So every process switches at once.** No process uses the old `app_secret` after any process has used the new one.
   - **Secrets from the environment or a credentials file:** a full restart. Stop every process that uses the credential set (web, jobs, cron) before starting any with the new secret. A rolling or preboot deploy overlaps them.
-  - **Per-tenant secrets read from the database whenever a client is built:** updating the row is enough, as long as the app doesn't keep clients across requests. A request already in flight finishes with the old secret. At worst that's the overlap above, for one call.
-- **The switch costs one Grant,** like a cold start: the first process finds the old entry unreadable and Grants. That fits in the budget.
+  - **Per-tenant secrets read from the database whenever a client is built:** updating the row is enough, as long as the app doesn't keep clients across requests.
+    - The first client built with the new secret Grants. In every other process, new clients ignore the in-process copy, because its key differs, and read the new entry from the store.
+    - Without that rule, a process would keep using its old token until the refresh point, up to 50 minutes. If the Grant had invalidated that token (U36), each Execute sent with it would end `unknown`.
+    - A request that built its client before the update still has the old secret. If it needs a token after the switch, it may Grant once more. That's the overlap above, limited to requests in flight.
+- **The switch costs one Grant,** like a cold start: the first process finds the old entry unreadable and Grants.
+- **The budget may be spent at that moment.** In the 10 minutes after a Refresh, both of the hour's calls are used (see Budget). A switch then raises `TokenRateLimitedError` until the older call is an hour old, so that merchant can't take payments for up to 10 minutes. For a planned rotation, switch between 10 and 50 minutes after the last `token_refresh` event. In an emergency, switch anyway.
 - **Rotation is usually an emergency.** bKash advises rotating credentials immediately if a token or secret is exposed ([Token Managment › Security considerations](https://developer.bka.sh/docs/token-managment-v2)). Old processes should stop then anyway, since they hold the exposed secret.
 - **How bKash rotates `app_secret` isn't documented** (U37). We don't know whether the old secret keeps working for a while, or whether tokens issued under it stay valid. If either stops at once, old processes fail whatever the gem does, and a full restart is the only clean rotation.
 
