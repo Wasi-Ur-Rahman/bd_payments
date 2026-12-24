@@ -30,7 +30,13 @@ class BkashCheckoutsController < ApplicationController
   def create
     order = current_user.orders.find(params[:order_id])
     reference = BdPayments.generate_reference(prefix: "ord")
-    row = order.bkash_payments.create!(reference:, amount: order.total, currency: "BDT", status: "creating")
+    # The client's fields are stored now, so even a row whose Create fails says
+    # which account and environment it was for.
+    row = order.bkash_payments.create!(
+      reference:, amount: order.total, currency: "BDT", status: "creating",
+      gateway: BKASH.gateway, api_version: BKASH.api_version, environment: BKASH.environment,
+      credential_fingerprint: BKASH.credential_fingerprint
+    )
 
     begin
       created = BKASH.create(reference:, amount: order.total, currency: "BDT",
@@ -46,14 +52,10 @@ class BkashCheckoutsController < ApplicationController
     # Conditional: a sweeper may already have marked a slow row create_failed.
     # The columns are named one by one: a field added to BdPayments::Payment in
     # a later release must not turn into an unknown-column error here.
-    # reference, amount and currency were stored above, and Create checked that
-    # bKash echoed them back unchanged (ADR-0004).
-    payment = created.payment
+    # Everything else was stored above, from the same client, and Create checked
+    # that bKash echoed reference, amount and currency back unchanged (ADR-0004).
     won = BkashPayment.where(id: row.id, status: "creating").update_all(
-      status: "pending",
-      gateway: payment.gateway, api_version: payment.api_version, environment: payment.environment,
-      credential_fingerprint: payment.credential_fingerprint,
-      payment_id: payment.payment_id, expires_at: payment.expires_at
+      status: "pending", payment_id: created.payment.payment_id, expires_at: created.payment.expires_at
     )
     return redirect_to(order_path(order), alert: t(".too_slow")) unless won == 1
 
@@ -235,14 +237,18 @@ class FinalCheckBkashPaymentJob < ApplicationJob
   end
 end
 
-# Columns (ADR-0010):
-# - every BdPayments::Payment field: gateway, api_version, environment, credential_fingerprint,
-#   payment_id, reference, amount, currency, expires_at, execute_attempted_at;
-# - order_id, status, reason, gateway_code, trx_id, recheck_at, fulfilled_at;
-# - final_check_at, final_check_attempts (default 0), final_check_abandoned_at;
-# - fulfilment_attempts (default 0).
-# Indexes: a global unique index on reference, and the one-active-payment index (ADR-0002).
-# The Rails helper's generator will write this migration, with a polymorphic payable in place of order_id.
+# The table. ADR-0010 has the exact migration; the Rails helper's generator writes it,
+# with a polymorphic payable in place of order_id.
+# - null: false: order_id, status, gateway, api_version, environment, credential_fingerprint,
+#   reference, currency (strings), amount (decimal, precision 12, scale 2);
+# - final_check_attempts and fulfilment_attempts: integer, null: false, default: 0;
+# - nullable strings: reason, payment_id, gateway_code, trx_id;
+# - nullable datetimes: expires_at, execute_attempted_at, recheck_at, final_check_at,
+#   final_check_abandoned_at, fulfilled_at.
+# Indexes: a global unique index on reference; the one-active-payment index (ADR-0002);
+# [status, fulfilled_at] and [status, final_check_at] for the sweeper.
+# The sweeper measures time in execute_queued and succeeded from updated_at, so the moves
+# into those states set it, and so does a failed fulfilment.
 class BkashPayment < ApplicationRecord
   belongs_to :order
   class LostRace < StandardError; end
@@ -308,7 +314,7 @@ class BkashPayment < ApplicationRecord
       other = order.bkash_payments.where(status: ACTIVE).where.not(id:).first
       next :other_active if other
 
-      promoted = BkashPayment.where(id:, status: "late_completed").update_all(status: "succeeded") == 1
+      promoted = BkashPayment.where(id:, status: "late_completed").update_all(status: "succeeded", updated_at: Time.current) == 1
       promoted ? :promoted : :handled_elsewhere
     end
 
@@ -330,14 +336,16 @@ class BkashPayment < ApplicationRecord
       order.mark_paid! if claimed
     end
   rescue => e
-    BkashPayment.update_counters(id, fulfilment_attempts: 1)   # alert when this keeps rising
+    # Alert when the count keeps rising. touch: moves updated_at, so the sweeper waits before
+    # it retries. update_counters doesn't do that by itself.
+    BkashPayment.update_counters(id, fulfilment_attempts: 1, touch: true)
     Rails.error.report(e, handled: true, context: { bkash_payment_id: id })
   end
 
   private
 
   def transition!(to, **attrs)
-    BkashPayment.where(id:, status: %w[executing ambiguous]).update_all(status: to, **attrs) == 1
+    BkashPayment.where(id:, status: %w[executing ambiguous]).update_all(status: to, updated_at: Time.current, **attrs) == 1
   end
 end
 ```

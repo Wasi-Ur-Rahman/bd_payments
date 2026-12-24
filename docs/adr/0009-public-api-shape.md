@@ -6,6 +6,7 @@ date: 2026-12-02
 # Public API: cheap immutable clients, a `Payment` value object, a required execute block
 
 Amended 2026-12-02 (PR #5 review): the near-expiry guard raises `BdPayments::PaymentExpiredError`, not `ArgumentError`.
+Amended 2026-12-19 (#69, migration): the client exposes `gateway`, `api_version`, `environment` and `credential_fingerprint`, so a host can store them before Create (ADR-0010).
 
 The API has to serve single-merchant and multi-tenant apps alike, with no global configuration (CLAUDE.md). It also has to make the safety rules of ADR-0001 to ADR-0008 hard to skip. So:
 - clients are immutable and cheap to build, and token state lives in a process-wide registry;
@@ -23,6 +24,7 @@ client = BdPayments.client(:bkash, api_version: :v2, environment: :production, c
   label: "shop:42",                            # optional, non-secret, appears in events
   instrumenter: nil, settling_window: nil, final_check_margin: nil,   # nil = default
   authorization_header: nil, redirect_hosts: nil, base_url: nil)      # narrow overrides (ADR-0005, ADR-0008)
+client.gateway; client.api_version; client.environment; client.credential_fingerprint   # non-secret; stored before Create (ADR-0010)
 
 created = client.create(reference:, amount:, currency: "BDT", callback_url:, payer_reference:)
 created.redirect_url   # has passed the redirect-host check (ADR-0004)
