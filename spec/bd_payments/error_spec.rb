@@ -98,7 +98,9 @@ RSpec.describe BdPayments::Error do
 
     # The code comes from the response body, so it can be anything.
     [
-      "2003\nINFO payment succeeded", "2003\n", "x" * 33, "", "<script>", "eyJhbGciOi.J9.canary", 2003, ["2003"]
+      "2003\nINFO payment succeeded", "2003\n", "x" * 33, "", "<script>", "eyJhbGciOi.J9.canary", 2003, ["2003"],
+      # JSON.parse passes invalid bytes through, and matching them raises.
+      "20\xff", "2003".encode("UTF-16LE")
     ].each do |hostile|
       it "doesn't print the unusual code #{hostile.inspect[0, 30]}" do
         error = build("GatewayError", gateway_code: hostile)

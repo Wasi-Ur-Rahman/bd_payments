@@ -60,7 +60,9 @@ module BdPayments
     end
 
     def printable_code
-      (gateway_code.is_a?(String) && PRINTABLE_CODE.match?(gateway_code)) ? gateway_code : "[unprintable]"
+      # ascii_only? comes first: matching a String that isn't valid text raises.
+      plain = gateway_code.is_a?(String) && gateway_code.ascii_only? && PRINTABLE_CODE.match?(gateway_code)
+      plain ? gateway_code : "[unprintable]"
     end
   end
 end
