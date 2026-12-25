@@ -420,12 +420,12 @@ end
   - **A shared cache.** With more than one process, `Rails.cache` must be a shared store such as Redis or Solid Cache. An in-memory store counts separately in each process, so the real limit is higher. If the cache is down, requests are let through, so a cache outage never blocks a payment callback.
   - The limits only control load. Payments are kept safe by unguessable references and by confirming each payment with bKash.
 - **Execute at most one payment per payable.** A second approved payment simply expires unexecuted.
-- **Record success before you fulfil.** If fulfilment fails, the payment stays `succeeded` with `fulfilled_at` empty, and the sweeper retries it. Alert once `fulfilment_attempts` reaches 3, or when a payment has stayed unfulfilled for longer than a few minutes.
+- **Record success before you fulfil.** If fulfilment fails, the payment stays `succeeded` with `fulfilled_at` empty, and the sweeper retries it. Alert once `fulfilment_attempts` reaches 3, or when a payment has stayed unfulfilled for longer than 15 minutes.
 - **Run a sweeper from cron** (ADR-0010). Every state change is conditional, so it's safe to run alongside the jobs and alongside itself. It recovers rows a lost job or a crash left behind:
-  - `creating` for longer than twice the maximum request duration → `create_failed`;
+  - `creating` for longer than 5 minutes, and never less than three times the maximum request duration → `create_failed`;
   - `execute_queued` with no job running → enqueue the execute job again;
   - `execute_queued` past expiry → `expired`. An `execute_queued` payment is active, so a lost job would otherwise block the order;
-  - `executing` past the maximum request duration plus a margin, or `ambiguous` past its `recheck_at` → enqueue the verify job;
+  - `executing` for longer than the maximum request duration plus 60 seconds, or `ambiguous` past its `recheck_at` → enqueue the verify job;
   - `failed` past its `final_check_at`, with `final_check_abandoned_at` empty → enqueue the final-check job;
   - `succeeded` with `fulfilled_at` still empty → call `fulfil!`. This is the only retry path for fulfilment;
   - `pending` past expiry → `expired` (tidying up only).
@@ -447,7 +447,7 @@ The gem reports what it does through events (ADR-0011): `ActiveSupport::Notifica
 - **`match_check_failed`:** bKash reports a payment completed, but the amount, currency or reference differs.
 - **`api_version_mismatch`:** bKash answered in another API version's format, so the configuration needs a human.
 - **`token_budget_exhausted` and `token_store_unavailable`:** payments are about to fail.
-- **Payments that stay `ambiguous`** for longer than N minutes.
+- **Payments that stay `ambiguous`** for longer than 15 minutes.
 - **The Rails helper's events**, or your own alerts if you wrote the jobs yourself as above (`LateCompletionAlert`, `FinalCheckAlert`, the fulfilment error report):
   - `late_completion` (see Refunds);
   - `fulfilment_failed`, once `fulfilment_attempts` reaches 3;

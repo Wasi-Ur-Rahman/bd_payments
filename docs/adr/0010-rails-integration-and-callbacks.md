@@ -12,6 +12,7 @@ Amended 2026-12-02 (PR #5 review): `queue_execute!` returns an outcome (`:queued
 Amended 2026-12-19 (#64, README audit): an `unknown` final check also moves `final_check_at` an hour later, so `SweepJob` re-enqueues `FinalCheckJob` only when the hourly job was lost.
 Amended 2026-12-19 (#68, public actions): the generated callback and status controllers declare guest access through a hook and apply Rails' `rate_limit`. The 404/400 split stays, and the reasons are recorded.
 Amended 2026-12-19 (#69, migration): the generated migration is specified column by column, with its indexes (see Migration). The checkout stores the client's fields when it inserts the row. Moves into `execute_queued` and `succeeded`, and failed fulfilment attempts, set `updated_at`, which `SweepJob` reads.
+Amended 2026-12-24 (#70, numbers): every number now has its reason, its constant or setting, and whether hosts can change it (see Numbers). `creating_timeout` is never less than three times the maximum request duration; it used to be twice.
 
 The money-critical rules (ADR-0001 to ADR-0003) are enforced in one state machine. That state machine ships in the gem, so safety fixes reach every app when it upgrades.
 
@@ -191,7 +192,7 @@ Recording the payment's true outcome must never depend on host code. A broken fu
      - `fulfilment_failed.bd_payments` is emitted with the attempt count and the exception's class name. Never its message, which may hold customer data;
      - the exception goes to `Rails.error.report(handled: true)` so error trackers see it.
    - The job itself doesn't fail, so the job system doesn't retry it.
-3. **`SweepJob` is the retry path.** It retries fulfilment for every `succeeded` payment whose `fulfilled_at` is still empty (see Jobs). The README recommends alerting once `fulfilment_attempts` reaches 3 (configurable), or when a payment has stayed unfulfilled for longer than N minutes.
+3. **`SweepJob` is the retry path.** It retries fulfilment for every `succeeded` payment whose `fulfilled_at` is still empty (see Jobs). The README recommends alerting once `fulfilment_attempts` reaches 3 (configurable), or when a payment has stayed unfulfilled for longer than 15 minutes.
 
 **Requirements on the host's hook:**
 - `bd_payments_fulfil!` must be idempotent.
@@ -234,7 +235,7 @@ There is no other path.
 - **The status action has its own generated controller,** apart from the callback. On Rails 7.2, `rate_limit` has no `name:`, so two limits in one controller would share one counter.
 - **The page polls every 3 seconds.** On a 429 it doubles the wait, up to 30 seconds, and keeps showing "processing". A customer who hits the limit sees the result later, never an error.
 - **The response holds only a coarse state:** processing, succeeded, couldn't complete, or not completed.
-- **The page shows "couldn't complete"** once the record is `expired`, `create_failed` or `failed`. After a few minutes as `ambiguous`, it says "still confirming; we'll email you".
+- **The page shows "couldn't complete"** once the record is `expired`, `create_failed` or `failed`. After 5 minutes as `ambiguous`, it says "still confirming; we'll email you".
 - **Authorization:**
   - The generated status action and the processing page check that the current session owns the payable.
   - **Default:** checkout saves the reference in the session, keeping a bounded list of the last 10. The action allows only references found there. That needs no knowledge of the host's user model, and it works for guest checkout.
@@ -310,13 +311,30 @@ All jobs load the record with `bd_payments_find` and do their work inside `bd_pa
 
   | It finds | It does |
   |---|---|
-  | `creating` older than `creating_timeout`, whose default is more than twice the maximum request duration | `create_failed` |
+  | `creating` older than `creating_timeout`, which is never less than three times the maximum request duration | `create_failed` |
   | `execute_queued` for longer than `execute_queued_timeout`, measured from `updated_at` (that's what "no job" means) | Enqueues `ExecuteJob` again. A duplicate job loses the conditional update and is discarded. |
   | `execute_queued` past expiry | `expired` |
-  | `executing` past the maximum request duration plus a margin, or `ambiguous` whose `recheck_at` is overdue | Enqueues `VerifyJob` |
+  | `executing` for longer than `executing_timeout`, or `ambiguous` whose `recheck_at` is overdue | Enqueues `VerifyJob` |
   | `failed` whose `final_check_at` is overdue and whose `final_check_abandoned_at` is empty | Enqueues `FinalCheckJob` |
   | `succeeded` with `fulfilled_at` still empty, and `updated_at` older than `fulfilment_timeout` | Runs the fulfilment step from Fulfilment: claim, call `bd_payments_fulfil!`, record any failure. This is the only retry path for fulfilment. |
   | `pending` past expiry | `expired` (tidying up) |
+
+## Numbers
+
+| Number | Constant or setting | Why this value | Host can change it? |
+|---|---|---|---|
+| Last 10 references in the session | `REMEMBERED_REFERENCES` | Rails' default session is a cookie of at most 4 KB. Ten references from `generate_reference` take about 0.6 KB at most. Ten is also far more payments than one customer has open at once. If an eleventh pushes one out, its page shows 404, and the payment itself is unaffected. | No. The host can switch to a `current_user` check. |
+| Final check: 24 attempts, 1 hour apart | `final_check_max_attempts`, `final_check_retry_wait` | A full day of attempts outlasts an ordinary bKash outage, and then a person is told. It ends about two days after Create, long before the 60-day refund window closes. Hourly, because nobody is waiting. | Yes, on the model |
+| `creating_timeout`: 5 minutes, and never less than **3 ×** the maximum request duration | `creating_timeout` | A slow but valid checkout can send three requests: Refresh, Grant, then Create. That's 135 s by default, so the earlier floor of 2 × (90 s) could have failed a row whose Create was still running. | Yes, on the model. The floor always applies. |
+| `execute_queued_timeout`: 5 minutes | `execute_queued_timeout` | Longer than a normal queue delay plus a wait for a token. Being early is harmless: a duplicate job loses the conditional update. | Yes, on the model |
+| `executing_timeout`: 2 minutes, and never less than the maximum request duration + 60 s | `executing_timeout`, `EXECUTING_MARGIN` | Execute itself ends within the maximum request duration. The extra 60 s is for a slow database write or a paused process. Being early costs one Query. | Yes, on the model. The floor always applies. |
+| `fulfilment_timeout`: 5 minutes | `fulfilment_timeout` | Longer than database writes should ever take, so the sweeper doesn't compete with a run in progress. If it does, the claim keeps fulfilment to one run. | Yes, on the model |
+| Alert after 3 failed fulfilments | None: a README recommendation | One failure is often a deadlock or a restart. Three in a row, at least 5 minutes apart, is a bug. | The host sets its own alerts |
+| Alert after 15 minutes `ambiguous`, or `succeeded` but unfulfilled | None: a README recommendation | The settling window ends within about 11 minutes, so a payment still ambiguous at 15 is stuck. For fulfilment, 15 minutes is three sweep retries. | The host sets its own alerts |
+| "Still confirming" after 5 minutes | `still_confirming_after` | Most customers won't watch a page for longer. It only changes the message. | Yes, on the model |
+| Status page polls every 3 s, backing off to 30 s | In the generated view | Execute usually needs a few seconds, so 3 s feels prompt at 20 requests a minute. 30 s is half of the limit's one-minute window, so the page recovers soon after a 429. | Yes, in the generated view |
+
+The 60 and 120 a minute limits are explained under Rate limits, and `decimal(12,2)` under Migration.
 
 ## Considered options
 
