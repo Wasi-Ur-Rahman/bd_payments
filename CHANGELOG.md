@@ -21,5 +21,7 @@ that makes money handling more cautious is marked **[money: stricter]**
   `zeitwerk` (`~> 2.6`).
 - Amount rules for bKash: a BigDecimal, an Integer or plain text such as `"10.50"`.
   A Float, zero, a negative, or an amount that would need rounding is refused.
+- `BdPayments.generate_reference(prefix:)` makes a merchant reference that can't be
+  guessed: the prefix, a hyphen and 22 random letters and digits.
 
 [Unreleased]: https://github.com/Wasi-Ur-Rahman/bd_payments/commits/main
