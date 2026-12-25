@@ -6,6 +6,7 @@ date: 2026-12-02
 # Compatibility and release: test only what we support, version by money-safety direction, publish behind a gate
 
 Amended 2026-12-02 (PR #5 review): `LICENSE` has been created, so the licence line no longer waits for confirmation.
+Amended 2026-12-24 (#77): `bigdecimal` is a third runtime dependency, and the Faraday floor rises from 2.0 to 2.10. Ruby 3.4 and 4.0 no longer provide the libraries we and older Faraday versions relied on.
 
 bd_payments is a payment library with a single maintainer, so three principles apply:
 - every Ruby and Rails version we claim to support is tested in CI;
@@ -36,8 +37,20 @@ bd_payments is a payment library with a single maintainer, so three principles a
 
 ## Runtime dependencies
 
-There are exactly two runtime dependencies:
-- **`faraday >= 2.0, < 3`.** Faraday 2 brings the `net_http` adapter with it.
+There are exactly three runtime dependencies:
+- **`faraday >= 2.10, < 3`.** Faraday 2 brings the `net_http` adapter with it. 2.10.0 is the first release that loads under Bundler on every Ruby we support:
+
+  | Faraday | Ruby 3.3 | Ruby 3.4 | Ruby 4.0 |
+  |---|---|---|---|
+  | 2.7.10 | loads | `LoadError`: `base64` | `LoadError`: `base64` |
+  | 2.7.11, 2.9.0 | loads | loads | `LoadError`: `logger` |
+  | 2.10.0 and later | loads | loads | loads |
+
+  Checked 2026-12-24 on Ruby 3.3.5, 3.4.7 and 4.0.5, with only Faraday in the Gemfile.
+- **`bigdecimal >= 3.1, < 5`.** Money is BigDecimal (ADR-0004, ADR-0005), and the public API takes and returns it.
+  - Since Ruby 3.4 it's a bundled gem, not a default one. Under Bundler, `require "bigdecimal"` raises `LoadError` unless something in the host's bundle depends on it, so we have to declare it.
+  - It's maintained by the Ruby core team and has no dependencies of its own. ActiveSupport already depends on it, so a Rails app gains nothing new.
+  - 3.1 is the series that ships with Ruby 3.3, our oldest Ruby. A new major version waits until our specs pass on it, because this gem does the money arithmetic.
 - **`zeitwerk ~> 2.6`.** CLAUDE.md requires every extra runtime dependency to be justified in an ADR, so here is the justification:
   - Zeitwerk has no dependencies of its own;
   - it's maintained by a member of the Rails core team, and every Rails app already loads it;
@@ -46,6 +59,8 @@ There are exactly two runtime dependencies:
   **How it's used:**
   - **Checked in CI.** A spec runs `loader.eager_load(force: true)`, so a file whose name doesn't match its constant fails the build.
   - **Rails code stays out of the core.** The core loader ignores `bd_payments/rails` and the generator templates. Rails code is loaded only when the host requires `bd_payments/rails`.
+
+**Rejected: integer paisa everywhere, with no BigDecimal.** It would save the dependency, but hosts already hold amounts as BigDecimal (every Rails `decimal` column), and it would change the public API and ADR-0004 and ADR-0005.
 
 **Rejected:** plain `require_relative`. It would mean one fewer dependency and an explicit load order, but a hand-written spec would be needed to catch naming mistakes.
 

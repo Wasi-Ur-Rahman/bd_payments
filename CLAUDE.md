@@ -74,8 +74,8 @@ Plain-Ruby core; Rails integration is optional and lives behind a Railtie.
 - Ruby >= 3.3. Supported Ruby and Rails versions follow upstream EOL
   plus a 6-month grace period (docs/adr/0013). Zeitwerk for loading.
   `frozen_string_literal: true`.
-- Dependencies: Faraday (adapter injectable) and Zeitwerk (docs/adr/0013)
-  only. Nothing else at runtime unless an ADR justifies it.
+- Dependencies: Faraday (adapter injectable), Zeitwerk and bigdecimal
+  (docs/adr/0013) only. Nothing else at runtime unless an ADR justifies it.
 - Errors (docs/adr/0006): `execute` and `verify` raise only when nothing
   was provably sent. Every outcome after sending (declined, ambiguous,
   mismatch) is a returned result, never an exception. There are no bang

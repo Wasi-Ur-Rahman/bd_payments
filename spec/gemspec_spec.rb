@@ -28,13 +28,14 @@ RSpec.describe "bd_payments.gemspec" do
   end
 
   describe "runtime dependencies" do
-    it "are exactly faraday (>= 2.0, < 3) and zeitwerk (~> 2.6)" do
+    it "are exactly bigdecimal (>= 3.1, < 5), faraday (>= 2.10, < 3) and zeitwerk (~> 2.6)" do
       runtime = gemspec.runtime_dependencies.to_h do |dep|
         [dep.name, dep.requirement.as_list.sort]
       end
 
       expect(runtime).to eq(
-        "faraday" => ["< 3", ">= 2.0"],
+        "bigdecimal" => ["< 5", ">= 3.1"],
+        "faraday" => ["< 3", ">= 2.10"],
         "zeitwerk" => ["~> 2.6"]
       )
     end
