@@ -85,26 +85,29 @@ module BdPayments
         # A later attempt may succeed; the code's own text says so.
         "503" => row(:transient, retryable: true, source: PAYMENT_CODES), # system is down for maintenance
 
-        # The customer didn't finish in time.
-        "2018" => row(:customer_abandoned, failed_reason: :cancelled), # OTP entry window ran out
-        "2019" => row(:customer_abandoned, failed_reason: :cancelled), # PIN entry window ran out
+        # The customer didn't finish in time. This happens on bKash's page, before
+        # Execute, so it proves nothing about an Execute.
+        "2018" => row(:customer_abandoned), # OTP entry window ran out
+        "2019" => row(:customer_abandoned), # PIN entry window ran out
 
-        # The customer's account or the business rules refused it.
-        "2009" => row(:declined, failed_reason: :declined), # wallet not valid
-        "2010" => row(:declined, failed_reason: :declined), # OTP not valid
-        "2011" => row(:declined, failed_reason: :declined), # PIN not valid
-        "2013" => row(:declined, failed_reason: :declined), # resend limit reached
-        "2014" => row(:declined, failed_reason: :declined), # wrong PIN
-        "2015" => row(:declined, failed_reason: :declined), # too many wrong PIN attempts
-        "2016" => row(:declined, failed_reason: :declined), # wrong verification code
-        "2017" => row(:declined, failed_reason: :declined), # too many wrong verification attempts
+        # The customer's account or the business rules refused it. Only 2023, 2037 and
+        # 2038 refuse the money movement itself. The rest are checks on bKash's page,
+        # before Execute, so an Execute that answers with one stays unknown (ADR-0006).
+        "2009" => row(:declined), # wallet not valid
+        "2010" => row(:declined), # OTP not valid
+        "2011" => row(:declined), # PIN not valid
+        "2013" => row(:declined), # resend limit reached
+        "2014" => row(:declined), # wrong PIN
+        "2015" => row(:declined), # too many wrong PIN attempts
+        "2016" => row(:declined), # wrong verification code
+        "2017" => row(:declined), # too many wrong verification attempts
         "2023" => row(:declined, failed_reason: :insufficient_balance), # insufficient balance
         "2037" => row(:declined, failed_reason: :declined), # debit party's account state forbids the transaction
         "2038" => row(:declined, failed_reason: :declined), # debit party's identity tag forbids the transaction
-        "2045" => row(:declined, failed_reason: :declined), # customer's mobile number (MSISDN) doesn't exist
-        "2057" => row(:declined, failed_reason: :declined), # not a bKash account
-        "2058" => row(:declined, failed_reason: :declined), # not a customer wallet
-        "2059" => row(:declined, failed_reason: :declined), # repeated OTP request in one session refused
+        "2045" => row(:declined), # customer's mobile number (MSISDN) doesn't exist
+        "2057" => row(:declined), # not a bKash account
+        "2058" => row(:declined), # not a customer wallet
+        "2059" => row(:declined), # repeated OTP request in one session refused
         "2071" => row(:declined), # refund past the allowed number of days
 
         # The merchant's credentials were refused.

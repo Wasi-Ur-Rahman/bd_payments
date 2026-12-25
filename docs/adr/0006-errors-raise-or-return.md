@@ -7,6 +7,7 @@ date: 2026-12-02
 
 Amended 2026-12-02 (PR #5 review): added `PaymentExpiredError` for an `execute` refused near expiry. It used to be an `ArgumentError`.
 Amended 2026-12-02 (PR #5 review): a `failed` result from an Execute decline code also carries `final_check_at` (ADR-0001).
+Amended 2026-12-25 (#71, review of the decline codes): only `2023`, `2037` and `2038` give a `failed_reason`. Codes for steps the customer finishes before Execute give none.
 
 Payment outcomes are never exceptions. If `execute` raised on a decline or a timeout, a generic `rescue => e; payment.failed!` would turn an ambiguous Execute into a false `failed`. That frees the payable (ADR-0002) and can lead to a double charge, and job systems also retry jobs that raise.
 
@@ -84,7 +85,19 @@ Each row has these fields:
 - `failed_reason` is set only on `declined` and `customer_abandoned` rows, and only to reasons listed in ADR-0003.
 - `verified: true` requires a sandbox experiment ID as the `source`.
 
-**One judgement call: inferred declined rows may set `failed`.** That frees the payable right away, so a customer with insufficient balance can retry immediately instead of waiting out the settling window. "Insufficient balance" can't plausibly mean money moved, so the money risk is negligible. E4 is meant to confirm these rows. Whatever E4 shows, the final check (ADR-0001) still covers every one of them.
+**One judgement call: three inferred rows set `failed`.** That frees the payable right away, so the bar is high. A code qualifies only if its description says **the money movement itself was refused**:
+
+| Code | Meaning | `failed_reason` |
+|---|---|---|
+| `2023` | Insufficient balance | `insufficient_balance` |
+| `2037` | The debit party's account state prohibits executing the transaction | `declined` |
+| `2038` | The debit party's identity tag prohibits executing the transaction | `declined` |
+
+- **Why these three.** They match bKash's own definition of a declined transaction: a failed limit rule, insufficient balance, or a failed account check ([Transactions › Transaction Status](https://developer.bka.sh/docs/transactions)). The customer can pay again at once, from another wallet for example, instead of waiting out the settling window.
+- **Why not the wallet, OTP and PIN codes** (`2009`–`2011`, `2013`–`2019`, `2045`, `2057`–`2059`). Execute is called only after the customer has verified with their wallet, OTP and PIN ([Execute Payment](https://developer.bka.sh/docs/execute-payment-4)). A code for one of those earlier steps contradicts that, so it proves nothing about the money. They keep their category, but Execute reports `unknown`/`ambiguous_execute`.
+- **What that costs.** If bKash does send one of them, the customer waits out the settling window, about 10 minutes, before paying again. A false `failed` could charge them twice.
+- **What the final check adds.** It covers these three rows too (ADR-0001), but it only detects a double charge about a day later. It doesn't prevent one.
+- **Adding a code later** needs a sandbox result showing Execute returning it, with Query confirming that the payment didn't complete (E4). It ships only in a minor release, because it's a less cautious change (ADR-0013).
 
 ## Results
 

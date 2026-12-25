@@ -23,12 +23,9 @@ RSpec.describe BdPayments::Bkash::ErrorCodes do
     ]
   }.freeze
 
+  # Only refusals of the money movement itself (ADR-0006).
   frees_the_payable = {
-    "2018" => :cancelled, "2019" => :cancelled,
-    "2009" => :declined, "2010" => :declined, "2011" => :declined, "2013" => :declined, "2014" => :declined,
-    "2015" => :declined, "2016" => :declined, "2017" => :declined, "2037" => :declined, "2038" => :declined,
-    "2045" => :declined, "2057" => :declined, "2058" => :declined, "2059" => :declined,
-    "2023" => :insufficient_balance
+    "2023" => :insufficient_balance, "2037" => :declined, "2038" => :declined
   }.freeze
 
   describe "the rows" do
@@ -49,6 +46,14 @@ RSpec.describe BdPayments::Bkash::ErrorCodes do
 
     it "let only the listed codes report a payment as failed" do
       expect(table.transform_values(&:failed_reason).compact).to eq(frees_the_payable)
+    end
+
+    # The customer enters the wallet, OTP and PIN before Execute is ever sent. If
+    # Execute answers with one of these, something is wrong and nothing is proven.
+    it "never report failed for a wallet, OTP or PIN code" do
+      %w[2009 2010 2011 2013 2014 2015 2016 2017 2018 2019 2045 2057 2058 2059].each do |code|
+        expect(table.fetch(code).failed_reason).to be_nil, "#{code} must stay ambiguous"
+      end
     end
 
     # Any of these could mean an earlier Execute went through (ADR-0001).
