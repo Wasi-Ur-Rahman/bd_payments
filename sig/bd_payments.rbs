@@ -1,0 +1,5 @@
+module BdPayments
+  VERSION: String
+
+  def self.generate_reference: (prefix: String) -> String
+end
