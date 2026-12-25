@@ -6,6 +6,7 @@ date: 2026-12-02
 # Wire format: one form per request, tolerate only v2-internal contradictions
 
 Amended 2026-12-02 (PR #5 review): the v1.2.0-beta signature check applies to payment APIs only. Token responses aren't checked (ADR-0004).
+Amended 2026-12-25 (#72, amounts): an amount has at most 15 digits before the decimal point.
 
 The v2 docs contradict themselves in a few places: the `Authorization` form (C1), the redirect-URL key (C2), the field name of the merchant reference, and timestamps (C8). They also differ from v1.2.0-beta in key casing (U1, U10).
 
@@ -55,14 +56,16 @@ These rules apply to the amount sent to Create and to the expected amount given 
 - **Accepted:**
   - a BigDecimal;
   - an Integer;
-  - a String matching `\A[0-9]+(\.[0-9]+)?\z`.
+  - a String matching `\A[0-9]{1,15}(\.[0-9]{1,15})?\z`.
 - **Rejected with `ArgumentError`:**
   - Float, Rational or any other type;
   - NaN or Infinity;
   - zero;
   - negative values;
-  - values that can't be written exactly with two decimals. `"10.005"` is rejected; `"10.500"` is fine.
-- **Output:** always a two-decimal string such as `"10.00"`, built from the BigDecimal without passing through Float. Amounts are never rounded.
+  - values that can't be written exactly with two decimals. `"10.005"` is rejected; `"10.500"` is fine;
+  - values with more than 15 digits before the decimal point.
+- **Why 15 digits.** bKash documents no maximum (U18), and this isn't a guess at one: it's 100,000 times what the payments table holds (ADR-0010). It's there because `BigDecimal("1e999999999")`, which a form field could contain, is tiny in memory but takes 1 GB to write out. One constant, `MAX_INTEGER_DIGITS`; hosts can't change it.
+- **Output:** always a two-decimal string such as `"10.00"`, built from the BigDecimal without passing through Float. Amounts are never rounded. The code uses no arithmetic on them, because a host's `BigDecimal.limit` would round the result.
 - **Currency** is a required, explicit argument. The bKash adapter accepts only `"BDT"` ([Create Payment › Body Parameters](https://developer.bka.sh/docs/create-payment-3)). Anything else raises `ArgumentError`.
 
 ## Overrides

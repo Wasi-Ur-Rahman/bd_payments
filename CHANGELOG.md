@@ -19,5 +19,7 @@ that makes money handling more cautious is marked **[money: stricter]**
 - `BdPayments::Error`, the root of every error the gem raises.
 - Runtime dependencies: `bigdecimal` (`>= 3.1, < 5`), `faraday` (`>= 2.10, < 3`) and
   `zeitwerk` (`~> 2.6`).
+- Amount rules for bKash: a BigDecimal, an Integer or plain text such as `"10.50"`.
+  A Float, zero, a negative, or an amount that would need rounding is refused.
 
 [Unreleased]: https://github.com/Wasi-Ur-Rahman/bd_payments/commits/main

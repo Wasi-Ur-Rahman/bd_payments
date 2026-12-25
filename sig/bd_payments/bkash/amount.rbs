@@ -1,0 +1,10 @@
+module BdPayments
+  module Bkash
+    # Internal: not part of the public API.
+    module Amount
+      def self.coerce: (BigDecimal | Integer | String value) -> BigDecimal
+      def self.to_wire: (BigDecimal | Integer | String value) -> String
+      def self.parse: (untyped raw) -> BigDecimal?
+    end
+  end
+end
