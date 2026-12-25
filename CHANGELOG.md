@@ -12,6 +12,10 @@ that makes money handling more cautious is marked **[money: stricter]**
 
 ### Added
 
+- The error classes under `BdPayments::Error`: `ConfigurationError`, `PaymentExpiredError`,
+  `AuthenticationError`, `TokenRateLimitedError` (with `retry_after`),
+  `NetworkError`, `TimeoutError` and `GatewayError`. Each carries `operation`,
+  `category`, `gateway_code`, `gateway_message` and `retryable?`.
 - `BdPayments::Error`, the root of every error the gem raises.
 - Runtime dependencies: `bigdecimal` (`>= 3.1, < 5`), `faraday` (`>= 2.10, < 3`) and
   `zeitwerk` (`~> 2.6`).

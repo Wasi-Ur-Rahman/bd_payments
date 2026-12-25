@@ -1,0 +1,29 @@
+module BdPayments
+  module Bkash
+    # Internal: not part of the public API.
+    module ErrorCodes
+      class Row < Data
+        attr_reader category: Symbol
+        attr_reader retryable: bool
+        attr_reader failed_reason: Symbol?
+        attr_reader source: String?
+        attr_reader verified: bool
+
+        def self.new: (category: Symbol, retryable: bool, failed_reason: Symbol?, source: String?, verified: bool) -> instance
+      end
+
+      class Unrecognised < Data
+        attr_reader category: :unrecognised
+        attr_reader retryable: bool
+        attr_reader failed_reason: nil
+        attr_reader source: nil
+        attr_reader verified: bool
+      end
+
+      UNRECOGNISED: Unrecognised
+      TABLE: Hash[String, Row]
+
+      def self.lookup: (untyped code, ?overlay: Hash[String, Row]) -> (Row | Unrecognised)
+    end
+  end
+end
