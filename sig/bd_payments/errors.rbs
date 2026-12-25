@@ -1,0 +1,43 @@
+module BdPayments
+  class Error < StandardError
+    attr_reader operation: Symbol
+    attr_reader category: Symbol?
+    attr_reader gateway_code: String?
+    attr_reader gateway_message: String?
+
+    def initialize: (operation: Symbol, ?category: Symbol?, ?gateway_code: String?, ?gateway_message: String?) -> void
+    def retryable?: () -> bool
+
+    private
+
+    PRINTABLE_CODE: Regexp
+
+    def summary: () -> String
+    def printable_code: () -> String
+  end
+
+  class ConfigurationError < Error
+  end
+
+  class PaymentExpiredError < Error
+  end
+
+  class AuthenticationError < Error
+  end
+
+  class TokenRateLimitedError < AuthenticationError
+    attr_reader retry_after: Time
+
+    def initialize: (retry_after: Time, operation: Symbol, ?category: Symbol?, ?gateway_code: String?, ?gateway_message: String?) -> void
+  end
+
+  class NetworkError < Error
+  end
+
+  class TimeoutError < NetworkError
+  end
+
+  class GatewayError < Error
+    def initialize: (retryable: bool, operation: Symbol, ?category: Symbol?, ?gateway_code: String?, ?gateway_message: String?) -> void
+  end
+end
