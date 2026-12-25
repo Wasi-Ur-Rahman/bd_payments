@@ -7,6 +7,7 @@ date: 2026-12-02
 
 Amended 2026-12-02 (PR #5 review): spelled out which signature and marker lists apply to payment APIs and which to token APIs.
 Amended 2026-12-02 (PR #5 review): a failed redirect check on Create raises a non-retryable `ConfigurationError`, not a retryable error.
+Amended 2026-12-25 (#72, amounts): an amount in a response has at most 15 digits on each side of the decimal point.
 
 No v2 page documents HTTP status codes. v2 success bodies carry no status code, and errors carry `externalCode` (U8). So each adapter has one pure function that sorts a response into one of three outcomes: success, gateway error or ambiguous. The function takes `(operation, http_status, raw_body, exception)`, makes no HTTP calls and keeps no state.
 
@@ -72,7 +73,7 @@ Otherwise Create raises a **non-retryable `ConfigurationError`**, and the URL is
 
 ### Amount parsing
 
-- An amount field in a response must be a string matching `\A[0-9]+(\.[0-9]+)?\z`. That means digits with an optional fractional part, and no sign, commas, exponent, whitespace or empty value. It's then converted to BigDecimal.
+- An amount field in a response must be a string matching `\A[0-9]{1,15}(\.[0-9]{1,15})?\z`. That means digits with an optional fractional part (ADR-0005 explains the 15), and no sign, commas, exponent, whitespace or empty value. It's then converted to BigDecimal.
 - A JSON number in an amount field also fails, because every v2 response table types amounts as strings (U18). If the sandbox disagrees, this is one switch.
 - A malformed amount fails the shape check:
   - on Execute and Query, the match check fails, so the result is `unknown`/`mismatch`;

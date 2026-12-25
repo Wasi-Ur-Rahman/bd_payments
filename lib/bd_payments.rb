@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "bigdecimal"
 require "zeitwerk"
 
 # One provider-agnostic API for Bangladeshi payment gateways.
